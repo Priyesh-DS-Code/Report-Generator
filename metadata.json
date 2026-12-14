@@ -1,0 +1,6 @@
+{
+  "name": "DrillBit Similarity Report Studio",
+  "description": "Upload Microsoft Word (.docx) manuscripts to generate fully editable, interactive, print-ready DrillBit Plagiarism Detection Similarity Reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

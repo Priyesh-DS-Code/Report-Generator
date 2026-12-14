@@ -1,0 +1,518 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: Georgia, "Times New Roman", Times, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Official DrillBit Print Sheet (Exact A4: 210mm x 297mm) */
+.report-sheet {
+  width: 210mm;
+  min-height: 297mm;
+  padding: 7mm;
+  background: #ffffff;
+  color: #333333;
+  font-family: "Times New Roman", Times, Georgia, serif;
+  box-shadow: 0 3px 14px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.report-sheet * {
+  font-family: "Times New Roman", Times, Georgia, serif;
+}
+
+/* Explicit CSS Reset on Pages 1 & 2 so Tailwind never overrides classic serif typography */
+.drillbit-page-1,
+.drillbit-page-2,
+.drillbit-page-1 *,
+.drillbit-page-2 * {
+  font-family: "Times New Roman", Times, Georgia, serif !important;
+}
+
+/* Explicit Arial/Helvetica sans-serif exceptions matching official DrillBit PDF */
+.drillbit-page-1 .drillbit-sans,
+.drillbit-page-1 .drillbit-sans *,
+.drillbit-page-2 .drillbit-sans,
+.drillbit-page-2 .drillbit-sans * {
+  font-family: Arial, Helvetica, sans-serif !important;
+}
+
+/* Official DrillBit wordmark humanist sans-serif typography */
+.drillbit-page-1 .drillbit-logo-wordmark,
+.drillbit-page-2 .drillbit-logo-wordmark {
+  font-family: "Trebuchet MS", "Segoe UI", "Helvetica Neue", Arial, sans-serif !important;
+}
+
+.report-sheet .no-print,
+.report-sheet .no-print * {
+  font-family: var(--font-sans) !important;
+}
+
+/* Exact Page 1 & Page 2 Official Typography, Colors & Hairline Grid Rules */
+.drillbit-section-heading {
+  font-style: italic !important;
+  font-weight: 700 !important;
+  font-size: 14px !important;
+  line-height: 1.25;
+  color: #1967A3 !important;
+}
+
+.drillbit-subtitle {
+  font-size: 12.5px !important;
+  font-weight: 400 !important;
+  color: #111111 !important;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+}
+
+.drillbit-grid-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.drillbit-grid-table th,
+.drillbit-grid-table td {
+  border: 1px solid #F0F0F0 !important;
+  padding: 3.5px 7px;
+}
+
+.drillbit-table-label,
+.drillbit-table-label * {
+  color: #9E1635 !important;
+  font-weight: 400 !important;
+  font-size: 12.5px !important;
+  text-align: left;
+}
+
+.drillbit-table-value {
+  color: #2B2B2B !important;
+  font-weight: 400 !important;
+  font-size: 12px !important;
+}
+
+.drillbit-excluded-zero {
+  color: #C5221F !important;
+  font-weight: 700 !important;
+  font-size: 13px !important;
+}
+
+.drillbit-sim-label {
+  color: #9E1635 !important;
+  font-size: 14px !important;
+  font-weight: 400 !important;
+}
+
+.drillbit-sim-value {
+  font-size: 15px !important;
+  font-weight: 700 !important;
+  margin-left: 16px;
+}
+
+.drillbit-sim-scale-num {
+  font-family: Arial, Helvetica, sans-serif !important;
+  font-size: 7.5px !important;
+  font-weight: 400 !important;
+  color: #B8B8B8 !important;
+  line-height: 1;
+}
+
+.drillbit-sim-track {
+  height: 11px !important;
+  background-color: #F4EFEF !important;
+  border-radius: 0 !important;
+}
+
+.drillbit-chart-title {
+  font-family: Arial, Helvetica, sans-serif !important;
+  font-size: 12px !important;
+  font-weight: 400 !important;
+  color: #111111 !important;
+  line-height: 1.25;
+}
+
+.drillbit-chart-box {
+  border: 1px solid #666666 !important;
+  background-color: #FFFFFF !important;
+  border-radius: 0 !important;
+}
+
+.drillbit-callout {
+  background-color: #FFFFFF !important;
+  border: 1px solid #111111 !important;
+  border-radius: 0 !important;
+  box-shadow: 2px 2px 0px #888888 !important;
+  font-family: Arial, Helvetica, sans-serif !important;
+  font-size: 11px !important;
+  font-weight: 400 !important;
+  color: #000000 !important;
+  padding: 3px 6px;
+  line-height: 1.2;
+}
+
+.drillbit-callout * {
+  font-family: Arial, Helvetica, sans-serif !important;
+  color: #000000 !important;
+}
+
+.drillbit-page2-title {
+  color: #C5221F !important;
+  font-size: 13.5px !important;
+  font-weight: 700 !important;
+}
+
+.drillbit-page2-metric-label {
+  font-family: Arial, Helvetica, sans-serif !important;
+  font-size: 12.5px !important;
+  font-weight: 400 !important;
+  color: #111111 !important;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.drillbit-page2-th,
+.drillbit-page2-th * {
+  font-family: Arial, Helvetica, sans-serif !important;
+  font-size: 10.5px !important;
+  font-weight: 700 !important;
+  color: #C5221F !important;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.drillbit-qr-caption {
+  font-family: "Times New Roman", Times, Georgia, serif !important;
+  font-size: 12px !important;
+  font-weight: 400 !important;
+  color: #BDBDBD !important;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.drillbit-qr-box {
+  width: 126px;
+  height: 132px;
+  border: 1px solid #767676 !important;
+  background-color: #FFFFFF !important;
+  padding: 10px 10px 12px 10px;
+  box-sizing: border-box;
+  border-radius: 0 !important;
+  text-decoration: none !important;
+}
+
+/* Official thin dark-gray rectangular page frame inside A4 margins (total content margins: 15mm top/bottom, 18mm left/right) */
+.report-page-frame {
+  flex: 1;
+  border: 1.5px solid #6e6e6e;
+  padding: 6mm 10mm;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-sizing: border-box;
+}
+
+.report-page-frame-body {
+  flex: 1;
+  border: 1.5px solid #6e6e6e;
+  padding: 13mm 17mm;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  box-sizing: border-box;
+}
+
+.report-body-prose {
+  font-family: "Times New Roman", Times, Georgia, serif;
+  font-size: 11.5pt;
+  line-height: 1.48;
+  color: #111111;
+}
+
+/* Word-style live contentEditable cues (invisible at rest, subtle on hover/focus, completely gone in print/PDF) */
+.word-editable {
+  border-radius: 1px;
+  transition: outline-color 120ms ease, background-color 120ms ease;
+  cursor: text;
+}
+
+.word-editable:hover {
+  outline: 1px dashed #93c5fd;
+  outline-offset: 1px;
+}
+
+.word-editable:focus {
+  outline: none;
+  background-color: rgba(254, 249, 195, 0.45);
+}
+
+.doc-page-editor {
+  min-height: 242mm;
+  outline: none;
+  cursor: text;
+}
+
+.doc-page-editor:focus {
+  outline: none;
+}
+
+.doc-page-editor .doc-h1 {
+  font-size: 16px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #000000;
+  margin-top: 2px;
+  margin-bottom: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #222222;
+}
+
+.doc-page-editor .doc-h2 {
+  font-size: 13.5px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #000000;
+  margin-top: 12px;
+  margin-bottom: 6px;
+}
+
+.doc-page-editor .doc-h3 {
+  font-size: 12.5px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #111111;
+  margin-top: 8px;
+  margin-bottom: 4px;
+}
+
+.doc-page-editor .doc-p,
+.doc-page-editor p,
+.doc-page-editor div {
+  margin-bottom: 10px;
+  color: #111111;
+}
+
+.doc-page-editor .doc-figure-table {
+  margin: 14px 0;
+}
+
+.doc-page-editor .doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid #444444;
+  font-size: 11.5px;
+}
+
+.doc-page-editor .doc-tr-head td {
+  font-weight: 700;
+  background-color: #ffffff;
+}
+
+.doc-page-editor .doc-td {
+  border: 1px solid #555555;
+  padding: 6px 10px;
+  color: #111111;
+  vertical-align: top;
+}
+
+.doc-page-editor .doc-figure-img {
+  margin: 14px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.doc-page-editor .doc-img {
+  max-width: 100%;
+  max-height: 300px;
+  object-fit: contain;
+  background-color: #ffffff;
+}
+
+.doc-page-editor .doc-caption {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: #111111;
+  margin-top: 6px;
+  width: 100%;
+  text-align: left;
+}
+
+/* Exact flat pastel inline highlights matching official DrillBit PDF reports (zero border-radius, no bottom border) */
+.highlight-pink {
+  background-color: #f4c7e0;
+  padding: 1px 0;
+  border-radius: 0;
+  cursor: text;
+  position: relative;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.highlight-gray {
+  background-color: #c5c7cc;
+  padding: 1px 0;
+  border-radius: 0;
+  cursor: text;
+  position: relative;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.highlight-rose {
+  background-color: #ebd8dc;
+  padding: 1px 0;
+  border-radius: 0;
+  cursor: text;
+  position: relative;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.highlight-blue {
+  background-color: #a5d4f3;
+  padding: 1px 0;
+  border-radius: 0;
+  cursor: text;
+  position: relative;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* Official DrillBit tiny solid crimson superscript source badge sitting at the top-left of matched text
+   Zero-width anchor ensures the highlight background starts flush on the very first character with zero leading blank space */
+.source-sup {
+  display: inline-block;
+  position: relative;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  vertical-align: text-top;
+  font-size: 0;
+  line-height: 0;
+  user-select: none;
+  cursor: pointer;
+}
+
+.source-sup::before {
+  content: attr(data-source-index);
+  position: absolute;
+  top: -8px;
+  left: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 11px;
+  height: 12px;
+  padding: 0 2px;
+  background-color: #e02d3c;
+  color: #ffffff !important;
+  font-size: 8.5px;
+  font-weight: 700;
+  font-family: "Times New Roman", Times, Georgia, serif;
+  line-height: 1;
+  border-radius: 1.5px;
+  box-sizing: border-box;
+  z-index: 2;
+}
+
+/* Clean static print appearance while capturing A4 sheets for direct PDF download */
+.pdf-export-mode .no-print {
+  display: none !important;
+}
+
+.pdf-export-mode .report-sheet {
+  box-shadow: none !important;
+}
+
+.pdf-export-mode .report-sheet select {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  background-image: none !important;
+}
+
+.pdf-export-mode .report-sheet input {
+  border-color: transparent !important;
+  outline: none !important;
+}
+
+.pdf-export-mode .word-editable,
+.pdf-export-mode [contenteditable="true"] {
+  outline: none !important;
+  background-color: transparent !important;
+}
+
+/* Print / PDF Export Styles */
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-container {
+    padding: 0 !important;
+    margin: 0 !important;
+    display: block !important;
+    background: #ffffff !important;
+  }
+
+  .report-sheet {
+    width: 210mm !important;
+    min-height: 297mm !important;
+    height: 297mm !important;
+    margin: 0 !important;
+    padding: 7mm !important;
+    box-shadow: none !important;
+    border: none !important;
+    break-after: page;
+    page-break-after: always;
+    overflow: hidden;
+  }
+
+  .report-sheet:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .inline-editable:hover,
+  .inline-editable:focus,
+  .word-editable,
+  .word-editable:hover,
+  .word-editable:focus,
+  [contenteditable="true"],
+  [contenteditable="true"]:hover,
+  [contenteditable="true"]:focus {
+    background: transparent !important;
+    outline: none !important;
+    box-shadow: none !important;
+    caret-color: transparent !important;
+  }
+}

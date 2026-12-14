@@ -1,0 +1,814 @@
+import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { Download, Loader2, Printer } from 'lucide-react';
+import type {
+  ChartStats,
+  DatabaseSettings,
+  DocPage,
+  ExcludeSettings,
+  HighlightColor,
+  HighlightToolMode,
+  MatchedSource,
+  ReportMetadata,
+  ReportState,
+} from './types/report';
+import { createInitialReportState } from './data/sampleDocument';
+import {
+  formatTimestamp,
+  generateSubmissionId,
+  getOverallSimilarity,
+  syncSourcesToChartPercentages,
+} from './utils/reportMath';
+import { autoHighlightBlocks } from './utils/highlightEngine';
+import {
+  autoHighlightHtmlPages,
+  blocksToDocPages,
+  clearHighlightsInHtml,
+  countWordsAndPages,
+  createBlankDocPage,
+  makeDocPageId,
+  sanitizeDocHtml,
+  splitHtmlAtMarker,
+} from './utils/docPageEditor';
+import { parseDocxArrayBuffer } from './utils/docxParser';
+import { buildPdfFileName, exportReportSheetsToPdf } from './utils/pdfExport';
+import { parseQrRoute, sanitizeSubmissionId } from './utils/qrReport';
+import { Page1Summary } from './components/Page1Summary';
+import { Page2Sources } from './components/Page2Sources';
+import {
+  DocumentBodyPages,
+  type DocumentBodyPagesHandle,
+} from './components/DocumentBodyPages';
+import { ControlsDrawer } from './components/ControlsDrawer';
+import { WordFormattingToolbar } from './components/WordFormattingToolbar';
+
+export default function App() {
+  const [report, setReport] = useState<ReportState>(() => createInitialReportState());
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [toolMode, setToolMode] = useState<HighlightToolMode>('select');
+  const [defaultSourceIndex, setDefaultSourceIndex] = useState(1);
+  const [docSyncVersion, setDocSyncVersion] = useState(0);
+  const [activeBodyPageIndex, setActiveBodyPageIndex] = useState(0);
+  const [recalcNotice, setRecalcNotice] = useState<string | null>(null);
+  const [uploadLoading, setUploadLoading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [pdfExporting, setPdfExporting] = useState(false);
+  const [pdfProgress, setPdfProgress] = useState<string | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [qrScanNotice, setQrScanNotice] = useState<{
+    status: 'loading' | 'generating' | 'done' | 'error';
+    fileName: string;
+    message: string;
+  } | null>(null);
+  const reportContainerRef = useRef<HTMLDivElement | null>(null);
+  const docBodyRef = useRef<DocumentBodyPagesHandle | null>(null);
+  const recalcTimerRef = useRef<number | null>(null);
+  const isHydratingQrRef = useRef(false);
+  const qrAutoExportPendingRef = useRef<{ submissionId: string; fileName: string } | null>(null);
+
+  const overallSimilarity = getOverallSimilarity(
+    report.charts.journalPercent,
+    report.charts.internetPercent
+  );
+
+  const updateMetadata = useCallback((patch: Partial<ReportMetadata>) => {
+    setReport((prev) => ({
+      ...prev,
+      metadata: { ...prev.metadata, ...patch },
+    }));
+  }, []);
+
+  const updateCharts = useCallback((patch: Partial<ChartStats>) => {
+    setReport((prev) => ({
+      ...prev,
+      charts: { ...prev.charts, ...patch },
+    }));
+  }, []);
+
+  const updateExclude = useCallback((patch: Partial<ExcludeSettings>) => {
+    setReport((prev) => ({
+      ...prev,
+      excludeSettings: { ...prev.excludeSettings, ...patch },
+    }));
+  }, []);
+
+  const updateDatabase = useCallback((patch: Partial<DatabaseSettings>) => {
+    setReport((prev) => ({
+      ...prev,
+      databaseSettings: { ...prev.databaseSettings, ...patch },
+    }));
+  }, []);
+
+  const applySyncedSources = (sources: MatchedSource[], shouldSync: boolean, prev: ReportState) => {
+    if (!shouldSync) {
+      return { ...prev, matchedSources: sources };
+    }
+    const { journalPercent, internetPercent } = syncSourcesToChartPercentages(sources);
+    return {
+      ...prev,
+      matchedSources: sources,
+      charts: {
+        ...prev.charts,
+        journalPercent,
+        internetPercent,
+      },
+    };
+  };
+
+  const handleToggleSyncSources = useCallback((sync: boolean) => {
+    setReport((prev) => {
+      const next = { ...prev, syncSourcesToOverall: sync };
+      return applySyncedSources(prev.matchedSources, sync, next);
+    });
+  }, []);
+
+  const handleUpdateSource = useCallback((id: string, patch: Partial<MatchedSource>) => {
+    setReport((prev) => {
+      const sources = prev.matchedSources.map((s) => (s.id === id ? { ...s, ...patch } : s));
+      return applySyncedSources(sources, prev.syncSourcesToOverall, prev);
+    });
+  }, []);
+
+  const handleAddSource = useCallback(() => {
+    setReport((prev) => {
+      const nextRank = prev.matchedSources.length + 1;
+      const newSource: MatchedSource = {
+        id: `src-${Date.now().toString(36)}-${nextRank}`,
+        similarityPercent: 1,
+        matchedDomain: 'sciencedirect.com',
+        location: `Page ${Math.min(prev.metadata.totalPages, 2 + nextRank)}`,
+        sourceType: nextRank % 2 === 0 ? 'Publication' : 'Internet Data',
+      };
+      const sources = [...prev.matchedSources, newSource];
+      return applySyncedSources(sources, prev.syncSourcesToOverall, prev);
+    });
+  }, []);
+
+  const handleRemoveSource = useCallback((id: string) => {
+    setReport((prev) => {
+      const sources = prev.matchedSources.filter((s) => s.id !== id);
+      return applySyncedSources(sources, prev.syncSourcesToOverall, prev);
+    });
+  }, []);
+
+  // Quiet commit from contentEditable onBlur — intentionally does NOT bump docSyncVersion
+  // so typing cursor position never resets
+  const handleCommitPageHtml = useCallback((pageId: string, html: string) => {
+    setReport((prev) => ({
+      ...prev,
+      docPages: prev.docPages.map((p) => (p.id === pageId ? { ...p, html } : p)),
+    }));
+  }, []);
+
+  const getFlushedPages = useCallback(
+    (fallbackPages: DocPage[]): DocPage[] => {
+      return docBodyRef.current?.flushAllPagesToState() ?? fallbackPages;
+    },
+    []
+  );
+
+  const handleRegenerateId = useCallback(() => {
+    updateMetadata({ submissionId: generateSubmissionId() });
+  }, [updateMetadata]);
+
+  const handleRefreshTimestamp = useCallback(() => {
+    updateMetadata({ submissionDate: formatTimestamp(new Date()) });
+  }, [updateMetadata]);
+
+  const handleAutoHighlight = useCallback(() => {
+    const flushed = getFlushedPages(report.docPages);
+    setReport((prev) => ({
+      ...prev,
+      docPages: autoHighlightHtmlPages(flushed, prev.matchedSources.length),
+    }));
+    setDocSyncVersion((v) => v + 1);
+  }, [getFlushedPages, report.docPages]);
+
+  const handleClearHighlights = useCallback(() => {
+    const flushed = getFlushedPages(report.docPages);
+    setReport((prev) => ({
+      ...prev,
+      docPages: flushed.map((p) => ({ ...p, html: clearHighlightsInHtml(p.html) })),
+    }));
+    setDocSyncVersion((v) => v + 1);
+  }, [getFlushedPages, report.docPages]);
+
+  const handleFormatCommand = useCallback(
+    (
+      command:
+        | 'bold'
+        | 'italic'
+        | 'underline'
+        | 'justifyLeft'
+        | 'justifyCenter'
+        | 'justifyFull'
+    ) => {
+      docBodyRef.current?.applyFormatCommand(command);
+    },
+    []
+  );
+
+  const handleApplyHighlight = useCallback(
+    (color: HighlightColor) => {
+      docBodyRef.current?.applyHighlightToSelection(color, defaultSourceIndex);
+    },
+    [defaultSourceIndex]
+  );
+
+  const handleApplySourceBadgeNumber = useCallback((num: number) => {
+    docBodyRef.current?.updateSourceBadgeOnSelection(num);
+  }, []);
+
+  const handleClearSelectionHighlight = useCallback(() => {
+    docBodyRef.current?.clearHighlightFromSelection();
+  }, []);
+
+  const handleInsertPageBreak = useCallback(() => {
+    const breakInfo = docBodyRef.current?.insertPageBreakAtSelection() ?? null;
+    const flushed = getFlushedPages(report.docPages);
+
+    if (breakInfo && breakInfo.pageIndex >= 0 && breakInfo.pageIndex < flushed.length) {
+      const { beforeHtml, afterHtml } = splitHtmlAtMarker(
+        breakInfo.htmlWithMarker,
+        breakInfo.markerId
+      );
+      const target = flushed[breakInfo.pageIndex];
+      const nextPages = [...flushed];
+      nextPages.splice(
+        breakInfo.pageIndex,
+        1,
+        { ...target, html: beforeHtml },
+        { id: makeDocPageId('split'), html: afterHtml }
+      );
+      setReport((prev) => ({
+        ...prev,
+        docPages: nextPages,
+      }));
+      setActiveBodyPageIndex(breakInfo.pageIndex + 1);
+      setDocSyncVersion((v) => v + 1);
+      return;
+    }
+
+    // Fallback: insert a new blank page right after the active body page
+    const insertAt = Math.min(flushed.length, activeBodyPageIndex + 1);
+    const nextPages = [...flushed];
+    nextPages.splice(insertAt, 0, createBlankDocPage());
+    setReport((prev) => ({
+      ...prev,
+      docPages: nextPages,
+    }));
+    setActiveBodyPageIndex(insertAt);
+    setDocSyncVersion((v) => v + 1);
+  }, [activeBodyPageIndex, getFlushedPages, report.docPages]);
+
+  const handleAddBlankPage = useCallback(() => {
+    const flushed = getFlushedPages(report.docPages);
+    const insertAt = Math.min(flushed.length, activeBodyPageIndex + 1);
+    const nextPages = [...flushed];
+    nextPages.splice(insertAt, 0, createBlankDocPage());
+    setReport((prev) => ({
+      ...prev,
+      docPages: nextPages,
+    }));
+    setActiveBodyPageIndex(insertAt);
+    setDocSyncVersion((v) => v + 1);
+  }, [activeBodyPageIndex, getFlushedPages, report.docPages]);
+
+  const handleDeleteCurrentPage = useCallback(() => {
+    const flushed = getFlushedPages(report.docPages);
+    if (flushed.length <= 1) return;
+    const clampedIdx = Math.max(0, Math.min(flushed.length - 1, activeBodyPageIndex));
+    const nextPages = flushed.filter((_, idx) => idx !== clampedIdx);
+    setReport((prev) => ({
+      ...prev,
+      docPages: nextPages,
+    }));
+    setActiveBodyPageIndex(Math.max(0, Math.min(nextPages.length - 1, clampedIdx)));
+    setDocSyncVersion((v) => v + 1);
+  }, [activeBodyPageIndex, getFlushedPages, report.docPages]);
+
+  const handleRecalculateCounts = useCallback(() => {
+    const flushed = getFlushedPages(report.docPages);
+    const { totalPages, totalWords } = countWordsAndPages(flushed);
+    setReport((prev) => ({
+      ...prev,
+      docPages: flushed,
+      metadata: {
+        ...prev.metadata,
+        totalPages,
+        totalWords,
+      },
+    }));
+    if (recalcTimerRef.current) {
+      window.clearTimeout(recalcTimerRef.current);
+    }
+    setRecalcNotice(`Updated: ${totalPages}p, ${totalWords}w`);
+    recalcTimerRef.current = window.setTimeout(() => {
+      setRecalcNotice(null);
+    }, 2600);
+  }, [getFlushedPages, report.docPages]);
+
+  const handleUploadFile = useCallback(async (file: File) => {
+    setUploadError(null);
+    if (!file.name.toLowerCase().endsWith('.docx')) {
+      setUploadError('Please upload a valid Microsoft Word (.docx) file.');
+      return;
+    }
+
+    setUploadLoading(true);
+    try {
+      const buffer = await file.arrayBuffer();
+      const parsed = await parseDocxArrayBuffer(buffer, file.name);
+      if (parsed.blocks.length === 0) {
+        setUploadError('No readable text, tables, or images were found inside this .docx file.');
+        setUploadLoading(false);
+        return;
+      }
+
+      const freshId = generateSubmissionId();
+      const exactNow = formatTimestamp(new Date());
+
+      setReport((prev) => {
+        const highlightedBlocks = autoHighlightBlocks(parsed.blocks, prev.matchedSources);
+        const docPages = blocksToDocPages(highlightedBlocks);
+        const computed = countWordsAndPages(docPages);
+        return {
+          ...prev,
+          metadata: {
+            ...prev.metadata,
+            title: parsed.title,
+            authorName: parsed.authorName,
+            submissionId: freshId,
+            submissionDate: exactNow,
+            totalWords: parsed.wordCount || computed.totalWords,
+            totalPages: Math.max(computed.totalPages, parsed.pageCount),
+            fileName: file.name,
+          },
+          blocks: highlightedBlocks,
+          docPages,
+        };
+      });
+      setActiveBodyPageIndex(0);
+      setDocSyncVersion((v) => v + 1);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to parse the selected .docx document.';
+      setUploadError(message);
+    } finally {
+      setUploadLoading(false);
+    }
+  }, []);
+
+  const uploadPdfToQrCache = useCallback(
+    async (submissionId: string, fileName: string, pdfBlob: Blob) => {
+      try {
+        const safeId = sanitizeSubmissionId(submissionId);
+        await fetch(
+          `/api/qr-reports/${encodeURIComponent(safeId)}/pdf?fileName=${encodeURIComponent(fileName)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/pdf' },
+            body: pdfBlob,
+          }
+        );
+      } catch {
+        // Non-blocking background QR cache upload
+      }
+    },
+    []
+  );
+
+  // Quietly sync live report state to backend so scanning the QR code always has the latest edits
+  useEffect(() => {
+    if (isHydratingQrRef.current) return;
+    const safeId = sanitizeSubmissionId(report.metadata.submissionId);
+    const fileName = buildPdfFileName(report.metadata.authorName);
+
+    const timer = window.setTimeout(() => {
+      fetch(`/api/qr-reports/${encodeURIComponent(safeId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: report, fileName }),
+      }).catch(() => {
+        // Ignore offline/network hiccups during background sync
+      });
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [report]);
+
+  // Detect QR scan landing route (`/qr/:id/db_report_<Author_Name>.pdf`) and hydrate + auto-generate report
+  useEffect(() => {
+    const qrMatch = parseQrRoute(window.location.pathname, window.location.search);
+    if (!qrMatch) return;
+
+    let cancelled = false;
+    isHydratingQrRef.current = true;
+    setDrawerOpen(false);
+    setQrScanNotice({
+      status: 'loading',
+      fileName: qrMatch.fileName,
+      message: `Loading report for ${qrMatch.fileName}...`,
+    });
+
+    (async () => {
+      let hydratedFileName = qrMatch.fileName;
+      let hydratedId = qrMatch.submissionId;
+
+      try {
+        const resp = await fetch(`/api/qr-reports/${encodeURIComponent(qrMatch.submissionId)}`);
+        if (resp.ok && !cancelled) {
+          const data = (await resp.json()) as {
+            state?: ReportState;
+            fileName?: string;
+          };
+          if (data?.state?.metadata) {
+            const sanitizedPages = Array.isArray(data.state.docPages)
+              ? data.state.docPages.map((p) => ({
+                  ...p,
+                  html: sanitizeDocHtml(String(p.html || '')),
+                }))
+              : [];
+            const nextState: ReportState = {
+              ...data.state,
+              docPages: sanitizedPages.length > 0 ? sanitizedPages : data.state.docPages,
+            };
+            hydratedFileName = buildPdfFileName(nextState.metadata.authorName);
+            hydratedId = nextState.metadata.submissionId;
+            setReport(nextState);
+            setDocSyncVersion((v) => v + 1);
+          }
+        } else if (!cancelled) {
+          setReport((prev) => ({
+            ...prev,
+            metadata: {
+              ...prev.metadata,
+              submissionId: qrMatch.submissionId,
+              authorName: qrMatch.authorFromQuery || prev.metadata.authorName,
+              title: qrMatch.titleFromQuery || prev.metadata.title,
+            },
+          }));
+          if (qrMatch.authorFromQuery) {
+            hydratedFileName = buildPdfFileName(qrMatch.authorFromQuery);
+          }
+        }
+      } catch {
+        if (!cancelled && qrMatch.authorFromQuery) {
+          setReport((prev) => ({
+            ...prev,
+            metadata: {
+              ...prev.metadata,
+              submissionId: qrMatch.submissionId,
+              authorName: qrMatch.authorFromQuery || prev.metadata.authorName,
+              title: qrMatch.titleFromQuery || prev.metadata.title,
+            },
+          }));
+          hydratedFileName = buildPdfFileName(qrMatch.authorFromQuery);
+        }
+      }
+
+      if (cancelled) return;
+      isHydratingQrRef.current = false;
+      qrAutoExportPendingRef.current = {
+        submissionId: hydratedId,
+        fileName: hydratedFileName,
+      };
+      setQrScanNotice({
+        status: 'generating',
+        fileName: hydratedFileName,
+        message: `Generating ${hydratedFileName}...`,
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Trigger automatic PDF generation & download once QR-hydrated report finishes painting
+  useEffect(() => {
+    const pending = qrAutoExportPendingRef.current;
+    if (!pending || qrScanNotice?.status !== 'generating') return;
+    if (!reportContainerRef.current) return;
+
+    qrAutoExportPendingRef.current = null;
+    let cancelled = false;
+
+    const timer = window.setTimeout(async () => {
+      if (cancelled || !reportContainerRef.current) return;
+      try {
+        const result = await exportReportSheetsToPdf({
+          container: reportContainerRef.current,
+          fileName: pending.fileName,
+          onProgress: (current, total) => {
+            if (!cancelled) {
+              setQrScanNotice({
+                status: 'generating',
+                fileName: pending.fileName,
+                message: `Generating ${pending.fileName} (Page ${current}/${total})...`,
+              });
+            }
+          },
+        });
+        await uploadPdfToQrCache(pending.submissionId, pending.fileName, result.pdfBlob);
+        if (!cancelled) {
+          setQrScanNotice({
+            status: 'done',
+            fileName: pending.fileName,
+            message: `Generated ${pending.fileName}`,
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setQrScanNotice({
+            status: 'error',
+            fileName: pending.fileName,
+            message: `Ready to download ${pending.fileName}`,
+          });
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [qrScanNotice?.status, uploadPdfToQrCache]);
+
+  const handleDownloadPdf = useCallback(async () => {
+    if (pdfExporting || !reportContainerRef.current) return;
+    // Blur active editable element so carets & focus backgrounds disappear before capture
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    const flushed = getFlushedPages(report.docPages);
+    setReport((prev) => ({ ...prev, docPages: flushed }));
+
+    setPdfError(null);
+    setPdfExporting(true);
+    setPdfProgress('Preparing...');
+    try {
+      const fileName = buildPdfFileName(report.metadata.authorName);
+      const result = await exportReportSheetsToPdf({
+        container: reportContainerRef.current,
+        fileName,
+        onProgress: (current, total) => setPdfProgress(`Page ${current}/${total}`),
+      });
+      await uploadPdfToQrCache(report.metadata.submissionId, fileName, result.pdfBlob);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to generate PDF. Please try Print instead.';
+      setPdfError(message);
+    } finally {
+      setPdfExporting(false);
+      setPdfProgress(null);
+    }
+  }, [
+    getFlushedPages,
+    pdfExporting,
+    report.docPages,
+    report.metadata.authorName,
+    report.metadata.submissionId,
+    uploadPdfToQrCache,
+  ]);
+
+  const handlePrint = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    window.print();
+  }, []);
+
+  const handleWindowDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!dragActive) setDragActive(true);
+  };
+
+  const handleWindowDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget === e.target) {
+      setDragActive(false);
+    }
+  };
+
+  const handleWindowDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragActive(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      handleUploadFile(file);
+    }
+  };
+
+  return (
+    <div
+      className="min-h-screen bg-slate-200/75 text-slate-900"
+      onDragOver={handleWindowDragOver}
+      onDragLeave={handleWindowDragLeave}
+      onDrop={handleWindowDrop}
+    >
+      {/* Clean 3-Zone Top Bar (Hidden in Print) */}
+      <header className="no-print sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-8">
+        <a
+          href="#page-1"
+          className="text-[16px] font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+        >
+          <span style={{ color: '#c81e2b' }}>DrillBit</span> Report Studio
+        </a>
+
+        <nav
+          aria-label="Report sections"
+          className="hidden md:flex items-center gap-6 text-[13px] font-medium text-slate-600"
+        >
+          <a
+            href="#page-1"
+            className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
+          >
+            Summary
+          </a>
+          <a
+            href="#page-2"
+            className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
+          >
+            Matched Sources
+          </a>
+          <a
+            href="#document-body"
+            className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
+          >
+            Document Body
+          </a>
+        </nav>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            disabled={pdfExporting}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#c81e2b] hover:bg-[#a61823] disabled:opacity-70 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {pdfExporting ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>{pdfExporting ? `Generating PDF (${pdfProgress ?? '...'})` : 'Download PDF'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handlePrint}
+            aria-label="Open print dialog"
+            title="Open browser print dialog"
+            className="inline-flex items-center justify-center p-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer shrink-0"
+          >
+            <Printer className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </header>
+
+      {/* Floating Word-Like Formatting & Highlight Toolbar (Hidden in Print & PDF) */}
+      <WordFormattingToolbar
+        drawerOpen={drawerOpen}
+        activeBodyPageIndex={activeBodyPageIndex}
+        bodyPageCount={report.docPages.length}
+        sourceBadgeNumber={defaultSourceIndex}
+        recalcNotice={recalcNotice}
+        onFormatCommand={handleFormatCommand}
+        onApplyHighlight={handleApplyHighlight}
+        onChangeSourceBadgeNumber={setDefaultSourceIndex}
+        onApplySourceBadgeNumber={handleApplySourceBadgeNumber}
+        onClearSelectionHighlight={handleClearSelectionHighlight}
+        onInsertPageBreak={handleInsertPageBreak}
+        onAddBlankPage={handleAddBlankPage}
+        onDeleteCurrentPage={handleDeleteCurrentPage}
+        onRecalculateCounts={handleRecalculateCounts}
+      />
+
+      {/* Collapsible Floating Controls Sidebar */}
+      <ControlsDrawer
+        open={drawerOpen}
+        onToggleOpen={() => setDrawerOpen((o) => !o)}
+        metadata={report.metadata}
+        charts={report.charts}
+        toolMode={toolMode}
+        defaultSourceIndex={defaultSourceIndex}
+        uploadLoading={uploadLoading}
+        uploadError={uploadError}
+        pdfExporting={pdfExporting}
+        pdfProgress={pdfProgress}
+        pdfError={pdfError}
+        onUploadFile={handleUploadFile}
+        onRegenerateId={handleRegenerateId}
+        onRefreshTimestamp={handleRefreshTimestamp}
+        onUpdateCharts={updateCharts}
+        onChangeToolMode={setToolMode}
+        onChangeDefaultSourceIndex={setDefaultSourceIndex}
+        onAutoHighlight={handleAutoHighlight}
+        onClearHighlights={handleClearHighlights}
+        onDownloadPdf={handleDownloadPdf}
+        onPrint={handlePrint}
+      />
+
+      {/* QR Scan Auto-Download Banner (Only visible when opened by scanning QR code, hidden in Print/PDF) */}
+      {qrScanNotice && (
+        <div
+          data-testid="qr-download-banner"
+          className={`no-print px-4 pt-3 transition-all duration-200 ${
+            drawerOpen ? 'lg:pl-[344px]' : 'lg:pl-4'
+          }`}
+        >
+          <div className="mx-auto max-w-[794px] bg-white border border-slate-300 rounded-lg px-4 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs text-slate-800">
+            <div className="flex items-center gap-2 font-medium">
+              {(qrScanNotice.status === 'loading' || qrScanNotice.status === 'generating') && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#c81e2b]" />
+              )}
+              <span>{qrScanNotice.message}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                className="px-3 py-1 rounded bg-[#c81e2b] hover:bg-[#a61823] text-white font-semibold cursor-pointer"
+              >
+                Download {qrScanNotice.fileName}
+              </button>
+              <button
+                type="button"
+                onClick={() => setQrScanNotice(null)}
+                className="px-2 py-1 rounded border border-slate-200 hover:bg-slate-100 text-slate-600 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-Window Drag-and-Drop Overlay */}
+      {dragActive && (
+        <div className="no-print fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-6 pointer-events-none">
+          <div className="bg-white border-2 border-dashed border-[#c81e2b] rounded-xl px-10 py-8 text-center shadow-2xl">
+            <p className="text-lg font-bold text-slate-900">Drop your .docx manuscript here</p>
+            <p className="text-sm text-slate-600 mt-1">
+              Text, tables, and embedded images will be parsed into your DrillBit report.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Main Print-Ready A4 Pages Viewport */}
+      <main
+        className={`print-container pt-4 pb-10 px-4 transition-all duration-200 ${
+          drawerOpen ? 'lg:pl-[344px]' : 'lg:pl-4'
+        }`}
+      >
+        <div
+          ref={reportContainerRef}
+          className="flex flex-col items-center gap-8 print:gap-0 overflow-x-auto"
+        >
+          <div id="page-1" className="scroll-mt-32">
+            <Page1Summary
+              metadata={report.metadata}
+              charts={report.charts}
+              excludeSettings={report.excludeSettings}
+              databaseSettings={report.databaseSettings}
+              onUpdateMetadata={updateMetadata}
+              onUpdateCharts={updateCharts}
+              onUpdateExclude={updateExclude}
+              onUpdateDatabase={updateDatabase}
+            />
+          </div>
+
+          <div id="page-2" className="scroll-mt-32">
+            <Page2Sources
+              metadata={report.metadata}
+              overallSimilarity={overallSimilarity}
+              sources={report.matchedSources}
+              syncSourcesToOverall={report.syncSourcesToOverall}
+              onToggleSyncSources={handleToggleSyncSources}
+              onUpdateSource={handleUpdateSource}
+              onAddSource={handleAddSource}
+              onRemoveSource={handleRemoveSource}
+            />
+          </div>
+
+          <div
+            id="document-body"
+            className="scroll-mt-32 flex flex-col items-center gap-8 print:gap-0"
+          >
+            <DocumentBodyPages
+              ref={docBodyRef}
+              pages={report.docPages}
+              syncVersion={docSyncVersion}
+              activePageIndex={activeBodyPageIndex}
+              toolMode={toolMode}
+              defaultSourceIndex={defaultSourceIndex}
+              maxSourceIndex={Math.max(9, report.matchedSources.length)}
+              onSelectActivePage={setActiveBodyPageIndex}
+              onCommitPageHtml={handleCommitPageHtml}
+            />
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
