@@ -229,6 +229,45 @@ export function createInitialReportState(): ReportState {
           },
         ],
       },
+      {
+        id: 'blk-h-ref',
+        type: 'heading',
+        level: 2,
+        segments: [{ id: 'seg-h-ref', text: 'References', bold: true }],
+      },
+      {
+        id: 'blk-ref-1',
+        type: 'paragraph',
+        align: 'left',
+        segments: [
+          {
+            id: 'seg-ref-1',
+            text: '[1] Allen, R. G., Pereira, L. S., Raes, D., & Smith, M. (2021). Crop evapotranspiration guidelines for computing root-zone water requirements across semi-arid irrigation districts. Agricultural Water Management, 248, 106782.',
+          },
+        ],
+      },
+      {
+        id: 'blk-ref-2',
+        type: 'paragraph',
+        align: 'left',
+        segments: [
+          {
+            id: 'seg-ref-2',
+            text: '[2] Patel, N., & Deshmukh, A. (2023). Low-power LoRaWAN capacitive soil telemetry networks for closed-loop drip scheduling in wheat and legume cropping systems. Computers and Electronics in Agriculture, 211, 107964.',
+          },
+        ],
+      },
+      {
+        id: 'blk-ref-3',
+        type: 'paragraph',
+        align: 'left',
+        segments: [
+          {
+            id: 'seg-ref-3',
+            text: '[3] Zhang, H., & Kovács, P. (2024). Gradient-boosted depletion forecasting and dielectric calibration curves for saline sandy clay loam soils under deficit irrigation regimes. Journal of Hydrology, 632, 130915.',
+          },
+        ],
+      },
   ];
 
   return {

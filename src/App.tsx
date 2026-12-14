@@ -30,6 +30,7 @@ import {
   splitHtmlAtMarker,
 } from './utils/docPageEditor';
 import { parseDocxArrayBuffer } from './utils/docxParser';
+import { parsePdfArrayBuffer } from './utils/pdfParser';
 import { buildPdfFileName, exportReportSheetsToPdf } from './utils/pdfExport';
 import { parseQrRoute, sanitizeSubmissionId } from './utils/qrReport';
 import { Page1Summary } from './components/Page1Summary';
@@ -310,17 +311,30 @@ export default function App() {
 
   const handleUploadFile = useCallback(async (file: File) => {
     setUploadError(null);
-    if (!file.name.toLowerCase().endsWith('.docx')) {
-      setUploadError('Please upload a valid Microsoft Word (.docx) file.');
+    const lowerName = file.name.toLowerCase();
+    const isDocx =
+      lowerName.endsWith('.docx') ||
+      file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const isPdf = lowerName.endsWith('.pdf') || file.type === 'application/pdf';
+
+    if (!isDocx && !isPdf) {
+      setUploadError('Please upload a valid Microsoft Word (.docx) or PDF (.pdf) file.');
       return;
     }
 
     setUploadLoading(true);
     try {
       const buffer = await file.arrayBuffer();
-      const parsed = await parseDocxArrayBuffer(buffer, file.name);
+      const parsed = isPdf
+        ? await parsePdfArrayBuffer(buffer, file.name)
+        : await parseDocxArrayBuffer(buffer, file.name);
+
       if (parsed.blocks.length === 0) {
-        setUploadError('No readable text, tables, or images were found inside this .docx file.');
+        setUploadError(
+          isPdf
+            ? 'No readable text was found inside this .pdf file.'
+            : 'No readable text, tables, or images were found inside this .docx file.'
+        );
         setUploadLoading(false);
         return;
       }
@@ -352,7 +366,9 @@ export default function App() {
       setDocSyncVersion((v) => v + 1);
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : 'Unable to parse the selected .docx document.';
+        err instanceof Error
+          ? err.message
+          : `Unable to parse the selected ${isPdf ? '.pdf' : '.docx'} document.`;
       setUploadError(message);
     } finally {
       setUploadLoading(false);

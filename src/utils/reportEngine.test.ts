@@ -412,3 +412,255 @@ test('docPageEditor converts blocks to pages, counts words excluding badges, cle
   assert.ok(clean.includes('highlight-blue'));
 });
 
+test('headings and References/Bibliography sections are never highlighted in blocks or multi-page HTML', async () => {
+  const {
+    isReferenceHeadingText,
+    isHeadingLikeParagraph,
+    isStandaloneReferenceEntryText,
+  } = await import('./highlightEngine');
+  const { autoHighlightHtmlPages, htmlContainsReferenceHeading } = await import('./docPageEditor');
+
+  assert.equal(isReferenceHeadingText('References'), true);
+  assert.equal(isReferenceHeadingText('5. REFERENCES:'), true);
+  assert.equal(isReferenceHeadingText('Bibliography'), true);
+  assert.equal(isReferenceHeadingText('Works Cited'), true);
+  assert.equal(isReferenceHeadingText('1. Introduction'), false);
+
+  assert.equal(isHeadingLikeParagraph('1. Introduction', false), true);
+  assert.equal(isHeadingLikeParagraph('2.1 Soil Moisture Sampling Protocol', true), true);
+  assert.equal(isStandaloneReferenceEntryText('[1] Verma, R. K. (2024). Telemetry study.'), true);
+  assert.equal(
+    isStandaloneReferenceEntryText('Patel, N., & Deshmukh, A. (2023). Irrigation paper.'),
+    true
+  );
+
+  const sources: MatchedSource[] = [
+    { id: '1', similarityPercent: 1, matchedDomain: 'ijeab.com', location: 'Page 3', sourceType: 'Internet Data' },
+    { id: '2', similarityPercent: 1, matchedDomain: 'springeropen.com', location: 'Page 3', sourceType: 'Publication' },
+  ];
+
+  const blocks: DocBlock[] = [
+    {
+      id: 'h-title',
+      type: 'heading',
+      level: 1,
+      segments: [
+        {
+          id: 'sh1',
+          text: 'Comprehensive Longitudinal Heading Exceeding Seventy Five Characters In Total Length For Testing',
+          bold: true,
+        },
+      ],
+    },
+    {
+      id: 'p-bold-heading',
+      type: 'paragraph',
+      segments: [
+        {
+          id: 'spb',
+          text: '2.1 Detailed Experimental Site Characterization And Soil Profile Classification Section',
+          bold: true,
+        },
+      ],
+    },
+    {
+      id: 'p-body',
+      type: 'paragraph',
+      segments: [
+        {
+          id: 'sbody',
+          text: 'Automated capacitive telemetry probes monitored volumetric soil water content across twelve experimental subplots during the winter cropping season.',
+        },
+      ],
+    },
+    {
+      id: 'h-ref',
+      type: 'heading',
+      level: 2,
+      segments: [{ id: 'shref', text: 'References', bold: true }],
+    },
+    {
+      id: 'p-ref-1',
+      type: 'paragraph',
+      segments: [
+        {
+          id: 'sref1',
+          text: 'Allen, R. G., Pereira, L. S., Raes, D., & Smith, M. (2021). Crop evapotranspiration guidelines for computing crop water requirements across semi-arid irrigation basins worldwide.',
+        },
+      ],
+    },
+    {
+      id: 'p-ref-2',
+      type: 'paragraph',
+      segments: [
+        {
+          id: 'sref2',
+          text: 'Plain prose style bibliographic entry appearing after the References heading that is over one hundred characters long and must never be highlighted.',
+        },
+      ],
+    },
+  ];
+
+  const blockResult = autoHighlightBlocks(blocks, sources);
+  // Headings & bold heading-like paragraphs must have zero highlights
+  assert.equal(
+    blockResult[0].type === 'heading' && blockResult[0].segments.some((s) => Boolean(s.highlightColor)),
+    false
+  );
+  assert.equal(
+    blockResult[1].type === 'paragraph' && blockResult[1].segments.some((s) => Boolean(s.highlightColor)),
+    false
+  );
+  // Normal body paragraph IS highlighted
+  assert.equal(
+    blockResult[2].type === 'paragraph' && blockResult[2].segments.some((s) => Boolean(s.highlightColor)),
+    true
+  );
+  // References heading and ALL entries after it must have ZERO highlights
+  assert.equal(
+    blockResult[3].type === 'heading' && blockResult[3].segments.some((s) => Boolean(s.highlightColor)),
+    false
+  );
+  assert.equal(
+    blockResult[4].type === 'paragraph' && blockResult[4].segments.some((s) => Boolean(s.highlightColor)),
+    false
+  );
+  assert.equal(
+    blockResult[5].type === 'paragraph' && blockResult[5].segments.some((s) => Boolean(s.highlightColor)),
+    false
+  );
+
+  // Multi-page HTML test: References starts on Page 1 and continues onto Page 2
+  const page1Html = [
+    '<h2 class="doc-h1"><strong>A Very Long Title Heading That Contains More Than Seventy Five Characters Across Multiple Words</strong></h2>',
+    '<p class="doc-p"><strong>2. Methodology Overview And Experimental Calibration Procedures Across Field Plots</strong></p>',
+    '<p class="doc-p">Automated capacitive telemetry probes monitored volumetric soil water content across twelve experimental subplots during the winter cropping season.</p>',
+    '<h3 class="doc-h2"><strong>References</strong></h3>',
+    '<p class="doc-p">[1] Allen, R. G., Pereira, L. S., &amp; Smith, M. (2021). Crop evapotranspiration guidelines across semi-arid irrigation basins worldwide.</p>',
+  ].join('\n');
+
+  const page2Html = [
+    '<p class="doc-p">Continuation reference entry on the next page that looks like long prose text over one hundred characters long and must never receive any highlight.</p>',
+  ].join('\n');
+
+  assert.equal(htmlContainsReferenceHeading(page1Html), true);
+  assert.equal(htmlContainsReferenceHeading(page2Html), false);
+
+  const htmlResult = autoHighlightHtmlPages(
+    [
+      { id: 'pg-1', html: page1Html },
+      { id: 'pg-2', html: page2Html },
+    ],
+    4
+  );
+
+  // Page 1: Body paragraph gets highlighted, headings & reference entry do NOT
+  assert.ok(htmlResult[0].html.includes('data-highlight-span="true"'));
+  const h2Match = htmlResult[0].html.match(/<h2[\s\S]*?<\/h2>/i)?.[0] || '';
+  assert.equal(h2Match.includes('data-highlight-span'), false);
+  const afterRef = htmlResult[0].html.split(/References<\/strong><\/h3>/i)[1] || '';
+  assert.equal(afterRef.includes('data-highlight-span'), false);
+
+  // Page 2 (continuation of References): ZERO highlights
+  assert.equal(htmlResult[1].html.includes('data-highlight-span'), false);
+});
+
+test('parsePdfArrayBuffer parses real multi-page PDF documents with metadata, headings, paragraphs, and reference exclusion', async () => {
+  const { jsPDF } = await import('jspdf');
+  const { parsePdfArrayBuffer } = await import('./pdfParser');
+
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  doc.setProperties({
+    title: 'Soil Salinity Assessment Across Irrigated River Basins',
+    author: 'Muskan Shrestha',
+  });
+
+  // Page 1: Title, Introduction heading, and body paragraph
+  doc.setFont('times', 'bold');
+  doc.setFontSize(16);
+  doc.text('Soil Salinity Assessment Across Irrigated River Basins', 60, 72);
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(13);
+  doc.text('1. Introduction', 60, 112);
+
+  doc.setFont('times', 'normal');
+  doc.setFontSize(11);
+  doc.text(
+    [
+      'Electrical conductivity and soil pH represent critical physicochemical indicators for evaluating',
+      'long-term agricultural productivity across diverse land-use zones. In this investigation, field',
+      'samples were collected across cultivated, fallow, and forest boundary plots to quantify seasonal',
+      'salinity accumulation and moisture retention dynamics accurately.',
+    ],
+    60,
+    136
+  );
+
+  // Page 2: References section
+  doc.addPage();
+  doc.setFont('times', 'bold');
+  doc.setFontSize(13);
+  doc.text('References', 60, 72);
+
+  doc.setFont('times', 'normal');
+  doc.setFontSize(11);
+  doc.text(
+    [
+      '[1] Sharma, R., & Verma, K. (2023). Comparative evaluation of soil electrical conductivity and',
+      'organic carbon retention across alluvial farmlands. Journal of Soil Science, 45, 112-128.',
+    ],
+    60,
+    98
+  );
+
+  const pdfBytes = new Uint8Array(doc.output('arraybuffer'));
+  const parsed = await parsePdfArrayBuffer(pdfBytes, 'soil_salinity_study.pdf');
+
+  assert.equal(parsed.title, 'Soil Salinity Assessment Across Irrigated River Basins');
+  assert.equal(parsed.authorName, 'Muskan Shrestha');
+  assert.equal(parsed.pageCount, 2);
+  assert.ok(parsed.wordCount >= 40);
+
+  const headings = parsed.blocks.filter((b) => b.type === 'heading');
+  assert.ok(headings.length >= 2);
+  assert.ok(
+    headings.some((h) => h.type === 'heading' && h.segments.map((s) => s.text).join('').includes('References'))
+  );
+
+  // Verify autoHighlightBlocks highlights body paragraph but NEVER headings or References
+  const sources: MatchedSource[] = [
+    { id: '1', similarityPercent: 2, matchedDomain: 'springeropen.com', location: 'Page 3', sourceType: 'Publication' },
+  ];
+  const highlighted = autoHighlightBlocks(parsed.blocks, sources);
+
+  const bodyHighlighted = highlighted.some(
+    (b) =>
+      b.type === 'paragraph' &&
+      b.segments.map((s) => s.text).join('').includes('Electrical conductivity') &&
+      b.segments.some((s) => Boolean(s.highlightColor))
+  );
+  assert.equal(bodyHighlighted, true);
+
+  const anyHeadingHighlighted = highlighted.some(
+    (b) => b.type === 'heading' && b.segments.some((s) => Boolean(s.highlightColor))
+  );
+  assert.equal(anyHeadingHighlighted, false);
+
+  const refHighlighted = highlighted.some(
+    (b) =>
+      b.type === 'paragraph' &&
+      b.segments.map((s) => s.text).join('').includes('Sharma, R.') &&
+      b.segments.some((s) => Boolean(s.highlightColor))
+  );
+  assert.equal(refHighlighted, false);
+
+  // Invalid bytes must fail with a clear error
+  await assert.rejects(
+    () => parsePdfArrayBuffer(new Uint8Array([1, 2, 3, 4, 5, 6]), 'bad.pdf'),
+    /Invalid PDF/i
+  );
+});
+
+
+

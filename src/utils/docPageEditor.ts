@@ -1,6 +1,11 @@
 import type { DocBlock, DocPage, HighlightColor, TextSegment } from '../types/report';
 import { paginateBlocks } from './reportMath';
-import { getSourceColorMeta } from './highlightEngine';
+import {
+  getSourceColorMeta,
+  isHeadingLikeParagraph,
+  isReferenceHeadingText,
+  isStandaloneReferenceEntryText,
+} from './highlightEngine';
 
 let pageUidCounter = 1;
 
@@ -57,7 +62,10 @@ function renderBlockToHtml(block: DocBlock): string {
           ? 'doc-h2'
           : 'doc-h3';
     const alignStyle = block.align === 'center' ? ' style="text-align: center;"' : '';
-    const content = block.segments.map(renderSegmentToHtml).join('');
+    // Headings must never carry plagiarism highlights or source badges
+    const content = block.segments
+      .map((seg) => renderSegmentToHtml({ ...seg, highlightColor: null, sourceIndex: null }))
+      .join('');
     return `<${tag} class="${sizeClass}"${alignStyle}>${content}</${tag}>`;
   }
 
@@ -177,24 +185,97 @@ export function clearHighlightsInHtml(html: string): string {
   return result;
 }
 
+function stripHtmlToPlainText(html: string): string {
+  return html
+    .replace(/<sup[^>]*class="[^"]*source-sup[^"]*"[^>]*>[\s\S]*?<\/sup>/gi, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#39;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isInnerHtmlAllBold(innerHtml: string): boolean {
+  const withoutStrong = innerHtml
+    .replace(/<(strong|b)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .trim();
+  const hasBoldTag = /<(strong|b)\b/i.test(innerHtml);
+  return hasBoldTag && withoutStrong.length === 0;
+}
+
 /**
- * Auto-highlights realistic sample phrases across plain paragraphs inside editable HTML pages
+ * Checks whether an editable HTML page contains a References / Bibliography heading block.
+ */
+export function htmlContainsReferenceHeading(html: string): boolean {
+  const blockRegex = /<(h[1-6]|p|div|li)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = blockRegex.exec(html)) !== null) {
+    const plain = stripHtmlToPlainText(match[2]);
+    if (isReferenceHeadingText(plain)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Auto-highlights realistic sample phrases across body paragraphs inside editable HTML pages
  * cycling through all 4 official DrillBit source colors (pink, gray, rose, blue).
+ * Strictly skips all headings and everything in the References / Bibliography section across pages.
  */
 export function autoHighlightHtmlPages(pages: DocPage[], sourceCount: number): DocPage[] {
   const safeSourceCount = Math.max(1, sourceCount);
   let matchCursor = 0;
+  let inReferencesSection = false;
 
   return pages.map((page) => {
     const cleaned = clearHighlightsInHtml(page.html);
     const updated = cleaned.replace(
-      /(<p\b[^>]*>)([\s\S]*?)(<\/p>)/gi,
-      (fullMatch, openTag: string, innerHtml: string, closeTag: string) => {
+      /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi,
+      (fullMatch, openTag: string, tagName: string, innerHtml: string, closeTag: string) => {
+        const lowerTag = tagName.toLowerCase();
+        const plainText = stripHtmlToPlainText(innerHtml);
+
+        // Track References / Bibliography section boundary across all pages
+        if (isReferenceHeadingText(plainText)) {
+          inReferencesSection = true;
+          return fullMatch;
+        }
+
+        // Never highlight any heading element or doc-h1/h2/h3 class
+        if (
+          /^h[1-6]$/.test(lowerTag) ||
+          /\bdoc-h[1-6]\b/i.test(openTag)
+        ) {
+          return fullMatch;
+        }
+
+        // Never highlight anything inside the References / Bibliography section
+        if (inReferencesSection) {
+          return fullMatch;
+        }
+
+        // Only auto-highlight plain body paragraphs (skip div wrappers, list items, heading-like bold paragraphs, and standalone references)
+        if (lowerTag !== 'p') {
+          return fullMatch;
+        }
+        if (isHeadingLikeParagraph(plainText, isInnerHtmlAllBold(innerHtml))) {
+          return fullMatch;
+        }
+        if (isStandaloneReferenceEntryText(plainText)) {
+          return fullMatch;
+        }
+
         // Only auto-highlight plain text paragraphs without nested complex elements
         if (/<(table|figure|img|span|sup)\b/i.test(innerHtml)) {
           return fullMatch;
         }
-        const plainText = innerHtml.replace(/<[^>]+>/g, '').trim();
         if (plainText.length < 75) {
           return fullMatch;
         }

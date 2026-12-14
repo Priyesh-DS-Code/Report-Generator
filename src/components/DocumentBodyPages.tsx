@@ -1,8 +1,13 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Check, Eraser, X } from 'lucide-react';
 import type { DocPage, HighlightColor, HighlightToolMode } from '../types/report';
-import { HIGHLIGHT_PALETTE } from '../utils/highlightEngine';
-import { sanitizeDocHtml } from '../utils/docPageEditor';
+import {
+  HIGHLIGHT_PALETTE,
+  isHeadingLikeParagraph,
+  isReferenceHeadingText,
+  isStandaloneReferenceEntryText,
+} from '../utils/highlightEngine';
+import { htmlContainsReferenceHeading, sanitizeDocHtml } from '../utils/docPageEditor';
 
 export interface DocumentBodyPagesHandle {
   flushAllPagesToState: () => DocPage[];
@@ -62,6 +67,34 @@ function unwrapHighlightSpan(span: HTMLSpanElement): void {
     parent.insertBefore(span.firstChild, span);
   }
   parent.removeChild(span);
+}
+
+function isDomBlockAllBold(block: HTMLElement): boolean {
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  let hasText = false;
+  let curr = walker.nextNode();
+  while (curr) {
+    const parentEl = curr.parentElement;
+    if (parentEl && !parentEl.closest('sup.source-sup')) {
+      const text = (curr.nodeValue || '').trim();
+      if (text.length > 0) {
+        hasText = true;
+        const inBoldTag = Boolean(parentEl.closest('strong, b'));
+        const fontWeight = Number(window.getComputedStyle(parentEl).fontWeight);
+        if (!inBoldTag && !(Number.isFinite(fontWeight) && fontWeight >= 600)) {
+          return false;
+        }
+      }
+    }
+    curr = walker.nextNode();
+  }
+  return hasText;
+}
+
+function getBlockPlainTextWithoutBadges(block: HTMLElement): string {
+  const clone = block.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll('sup.source-sup').forEach((s) => s.remove());
+  return (clone.textContent || '').replace(/\s+/g, ' ').trim();
 }
 
 function setHighlightSpanColor(span: HTMLSpanElement, color: HighlightColor): void {
@@ -314,6 +347,81 @@ export const DocumentBodyPages = React.forwardRef<
       return null;
     };
 
+    const isRangeInHeadingOrReferences = (
+      range: Range,
+      pageHit: { pageId: string; root: HTMLDivElement; index: number } | null
+    ): boolean => {
+      const startEl =
+        range.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.startContainer as HTMLElement)
+          : range.startContainer.parentElement;
+      const endEl =
+        range.endContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.endContainer as HTMLElement)
+          : range.endContainer.parentElement;
+
+      if (
+        startEl?.closest('h1, h2, h3, h4, h5, h6, .doc-h1, .doc-h2, .doc-h3') ||
+        endEl?.closest('h1, h2, h3, h4, h5, h6, .doc-h1, .doc-h2, .doc-h3')
+      ) {
+        return true;
+      }
+
+      if (!pageHit) return false;
+
+      // If any preceding document page already started the References / Bibliography section,
+      // this entire continuation page belongs to References and cannot be highlighted.
+      for (let i = 0; i < pageHit.index; i++) {
+        const prevPage = pages[i];
+        const prevRoot = editorMapRef.current.get(prevPage.id);
+        const prevHtml = prevRoot ? prevRoot.innerHTML : prevPage.html;
+        if (htmlContainsReferenceHeading(prevHtml)) {
+          return true;
+        }
+      }
+
+      // Walk blocks in exact document order on the current page
+      const blocks = Array.from(
+        pageHit.root.querySelectorAll<HTMLElement>(
+          'h1, h2, h3, h4, h5, h6, p, div, li, blockquote'
+        )
+      );
+      let seenRefHeading = false;
+
+      for (const block of blocks) {
+        const plain = getBlockPlainTextWithoutBadges(block);
+        if (isReferenceHeadingText(plain)) {
+          seenRefHeading = true;
+        }
+
+        const intersects = range.collapsed
+          ? block.contains(range.startContainer)
+          : range.intersectsNode(block);
+
+        if (!intersects) continue;
+
+        if (
+          /^H[1-6]$/.test(block.tagName) ||
+          block.classList.contains('doc-h1') ||
+          block.classList.contains('doc-h2') ||
+          block.classList.contains('doc-h3')
+        ) {
+          return true;
+        }
+        if (seenRefHeading) {
+          return true;
+        }
+        if (isHeadingLikeParagraph(plain, isDomBlockAllBold(block))) {
+          return true;
+        }
+        if (isStandaloneReferenceEntryText(plain)) {
+          return true;
+        }
+      }
+
+      return false;
+    };
+
     const applyHighlightInternal = (color: HighlightColor, sourceIndex: number) => {
       const range = getEffectiveRange();
       if (!range) return;
@@ -321,6 +429,11 @@ export const DocumentBodyPages = React.forwardRef<
       const pageHit = findPageForNode(range.commonAncestorContainer);
       const rootEl = pageHit?.root ?? (range.commonAncestorContainer instanceof HTMLElement ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement);
       if (!rootEl) return;
+
+      // Never allow highlights inside any heading or References/Bibliography section
+      if (isRangeInHeadingOrReferences(range, pageHit)) {
+        return;
+      }
 
       // If caret is collapsed inside an existing highlight span, recolor that highlight
       if (range.collapsed) {

@@ -236,8 +236,70 @@ export function getSourceColorMeta(rankIndexZeroBased: number): HighlightColorMe
 }
 
 /**
- * Intelligently highlights realistic academic phrases across paragraphs using all 4 DrillBit
+ * Detects academic Reference / Bibliography section headings (e.g. "References",
+ * "5. References", "REFERENCES:", "Bibliography", "Works Cited", "Literature Cited").
+ */
+export function isReferenceHeadingText(text: string): boolean {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized || normalized.length > 85) return false;
+  return /^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)\s*[.):\-–—]?\s*)?(?:selected\s+|list\s+of\s+)?(?:references?(?:\s*(?:&|and|\/)\s*(?:bibliography|notes|further\s+reading))?|bibliography|works?\s+cited|reference\s+list|literature\s+cited|cited\s+literature)\s*:?\s*$/i.test(
+    normalized
+  );
+}
+
+/**
+ * Detects paragraphs that act as document/section headings (e.g. standalone all-bold titles
+ * or standard academic section labels typed as plain paragraphs in Word).
+ */
+export function isHeadingLikeParagraph(text: string, isAllBold = false): boolean {
+  const trimmed = text.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return false;
+  if (isReferenceHeadingText(trimmed)) return true;
+  if (
+    /^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)\s*[.):\-–—]?\s*)?(?:abstract|introduction|background|literature\s+review|materials?\s+and\s+methods?|methodology|experimental(?:\s+section|\s+methodology)?|results?(?:\s+and\s+discussion)?|discussion|conclusions?(?:\s+and\s+future\s+work)?|summary|acknowledg(?:e)?ments?|funding|conflict(?:s)?\s+of\s+interest|data\s+availability|appendix(?:\s+[a-z0-9]+)?|table\s+of\s+contents?)\s*:?\s*$/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  if (isAllBold && trimmed.length <= 140 && !/[.!?]\s+[A-Z]/.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Detects standalone numbered IEEE/Vancouver (`[1] Author...`) or APA/Harvard
+ * (`Surname, A. B. (2024). ...`) bibliography entries even without a preceding heading.
+ */
+export function isStandaloneReferenceEntryText(text: string): boolean {
+  const trimmed = text.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return false;
+  // Bracketed numbered reference entry: "[1] Verma, R. K..."
+  if (/^\[\d{1,3}\]\s+[A-Z]/.test(trimmed)) {
+    return true;
+  }
+  // APA / Harvard author-year reference entry (single or multiple authors):
+  // e.g. "Patel, N., & Deshmukh, A. (2023)." or "Allen, R. G., Pereira, L. S., & Smith, M. (2021)."
+  if (
+    /^(?:\d{1,3}\.\s+)?[A-Z][A-Za-z'-]+,\s+(?:[A-Z]\.\s*){1,3}(?:(?:,\s*(?:&\s+|and\s+)?|\s+(?:&|and)\s+)[A-Z][A-Za-z'-]+,\s+(?:[A-Z]\.\s*){1,3}|,?\s*et\s+al\.?,?)*\s*\(?(?:19|20)\d{2}[a-z]?\)?[.,]/.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isBlockAllBold(segments: TextSegment[]): boolean {
+  const nonEmpty = segments.filter((s) => s.text.trim().length > 0);
+  return nonEmpty.length > 0 && nonEmpty.every((s) => Boolean(s.bold));
+}
+
+/**
+ * Intelligently highlights realistic academic phrases across body paragraphs using all 4 DrillBit
  * source colors (pink, gray, rose, blue) matching the configured Matched Sources.
+ * Strictly skips all headings and everything inside the References / Bibliography section.
  */
 export function autoHighlightBlocks(
   blocks: DocBlock[],
@@ -245,16 +307,38 @@ export function autoHighlightBlocks(
 ): DocBlock[] {
   const cleaned = clearAllHighlights(blocks);
   const sourceCount = Math.max(1, sources.length);
-  const substantialCount = cleaned.filter(
-    (b) => b.type === 'paragraph' && b.segments.map((s) => s.text).join('').length >= 75
-  ).length;
-  const skipAlternate = substantialCount > 6;
+
+  // Identify eligible body paragraphs (excluding headings and reference sections)
+  let scanInReferences = false;
+  const eligibleIndices = new Set<number>();
+  cleaned.forEach((b, idx) => {
+    if (b.type === 'heading') {
+      const headingText = b.segments.map((s) => s.text).join('');
+      if (isReferenceHeadingText(headingText)) {
+        scanInReferences = true;
+      }
+      return;
+    }
+    if (b.type !== 'paragraph') return;
+    const text = b.segments.map((s) => s.text).join('');
+    if (isReferenceHeadingText(text)) {
+      scanInReferences = true;
+      return;
+    }
+    if (scanInReferences) return;
+    if (isHeadingLikeParagraph(text, isBlockAllBold(b.segments))) return;
+    if (isStandaloneReferenceEntryText(text)) return;
+    if (text.trim().length >= 75) {
+      eligibleIndices.add(idx);
+    }
+  });
+
+  const skipAlternate = eligibleIndices.size > 6;
   let matchCursor = 0;
 
   return cleaned.map((block, blockIdx) => {
-    if (block.type !== 'paragraph') return block;
+    if (!eligibleIndices.has(blockIdx) || block.type !== 'paragraph') return block;
     const fullText = block.segments.map((s) => s.text).join('');
-    if (fullText.length < 75) return block;
     if (skipAlternate && blockIdx % 2 === 1 && matchCursor > 0) return block;
 
     // Pick a natural phrase boundary (~30 to 95 chars) inside the paragraph

@@ -123,10 +123,10 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
 
       {/* Scrollable Control Groups */}
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5 text-xs">
-        {/* 1. DOCX Upload Dropzone */}
+        {/* 1. Word (.docx) & PDF (.pdf) Upload Dropzone */}
         <div>
           <div className="text-[11px] font-semibold text-slate-700 mb-1.5">
-            Source Manuscript (.docx)
+            Source Manuscript (.docx / .pdf)
           </div>
           <div
             onDragOver={(e) => e.preventDefault()}
@@ -136,15 +136,15 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
               onChange={handleFileSelection}
-              aria-label="Upload DOCX file"
+              aria-label="Upload Word or PDF file"
               className="hidden"
             />
             <div className="flex items-center justify-center gap-2">
               <Upload className="w-4 h-4 text-slate-500 shrink-0" />
               <span className="text-[11px] font-medium text-slate-700">
-                {uploadLoading ? 'Parsing .docx...' : 'Drop .docx or'}
+                {uploadLoading ? 'Parsing file...' : 'Drop .docx / .pdf'}
               </span>
               <button
                 type="button"
