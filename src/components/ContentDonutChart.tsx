@@ -110,15 +110,15 @@ export const ContentDonutChart: React.FC<ContentDonutChartProps> = ({
     }
   };
 
-  const wordsWidthCh = Math.max(2, String(wordsLt14Percent).length) + 0.35;
-  const refWidthCh = Math.max(2, String(refBibPercent).length) + 0.4;
+  const wordsWidthCh = Math.max(2, String(wordsLt14Percent).length) + 0.9;
+  const refWidthCh = Math.max(2, String(refBibPercent).length) + 0.9;
 
   return (
     <div className="flex flex-col items-center w-full">
       <div
         contentEditable={true}
         suppressContentEditableWarning={true}
-        className="drillbit-chart-title drillbit-sans word-editable text-center mb-1 px-1"
+        className="drillbit-chart-title drillbit-sans word-editable w-full whitespace-nowrap text-center mb-1 px-1"
       >
         Report Content
       </div>
@@ -240,7 +240,7 @@ export const ContentDonutChart: React.FC<ContentDonutChartProps> = ({
           >
             Words &lt;
           </div>
-          <label className="inline-flex items-center justify-center tabular-nums mt-0.5">
+          <label className="block whitespace-nowrap text-center tabular-nums mt-0.5">
             <span
               contentEditable={true}
               suppressContentEditableWarning={true}
@@ -260,8 +260,9 @@ export const ContentDonutChart: React.FC<ContentDonutChartProps> = ({
               onChange={(e) =>
                 onChangeWordsLt14(clampDecimalPercent(Number(e.target.value), 0, 100))
               }
-              className="text-right bg-transparent border-b border-transparent hover:border-[#1967A3] focus:border-[#1967A3] focus:outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              className="pdf-screen-input text-right bg-transparent border-b border-transparent hover:border-[#1967A3] focus:border-[#1967A3] focus:outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
             />
+            <span className="pdf-static-value">{wordsLt14Percent}</span>
             <span>%</span>
           </label>
         </div>
@@ -285,7 +286,7 @@ export const ContentDonutChart: React.FC<ContentDonutChartProps> = ({
           >
             Ref/Bib
           </div>
-          <label className="inline-flex items-center justify-center tabular-nums mt-0.5">
+          <label className="block whitespace-nowrap text-center tabular-nums mt-0.5">
             <span className="sr-only">Ref/Bib Percentage</span>
             <input
               type="number"
@@ -296,8 +297,9 @@ export const ContentDonutChart: React.FC<ContentDonutChartProps> = ({
               value={refBibPercent}
               style={{ width: `${refWidthCh}ch` }}
               onChange={(e) => onChangeRefBib(clampDecimalPercent(Number(e.target.value), 0, 100))}
-              className="text-right bg-transparent border-b border-transparent hover:border-[#1967A3] focus:border-[#1967A3] focus:outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              className="pdf-screen-input text-right bg-transparent border-b border-transparent hover:border-[#1967A3] focus:border-[#1967A3] focus:outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
             />
+            <span className="pdf-static-value">{refBibPercent}</span>
             <span>%</span>
           </label>
         </div>

@@ -67,8 +67,10 @@ export const InlineEditable: React.FC<InlineEditableProps> = ({
     }
   };
 
-  return (
-    <span className={`inline-flex items-baseline ${multiline ? 'w-full' : ''}`}>
+  const isFullWidth = multiline || /\bw-full\b/.test(className);
+
+  if (!suffix) {
+    return (
       <span
         ref={ref}
         contentEditable={true}
@@ -90,21 +92,49 @@ export const InlineEditable: React.FC<InlineEditableProps> = ({
             e.currentTarget.blur();
           }
         }}
-        className={`inline-editable word-editable inline-block min-w-[14px] ${
-          multiline ? 'w-full' : ''
+        className={`inline-editable word-editable ${
+          isFullWidth ? 'block w-full' : 'inline whitespace-nowrap'
         } ${className}`}
       >
         {value}
       </span>
-      {suffix ? (
-        <span
-          contentEditable={true}
-          suppressContentEditableWarning={true}
-          className="word-editable"
-        >
-          {suffix}
-        </span>
-      ) : null}
+    );
+  }
+
+  return (
+    <span className={`whitespace-nowrap ${isFullWidth ? 'block w-full' : 'inline'}`}>
+      <span
+        ref={ref}
+        contentEditable={true}
+        suppressContentEditableWarning={true}
+        role="textbox"
+        aria-label={ariaLabel}
+        aria-multiline={multiline || undefined}
+        spellCheck={true}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (!multiline && e.key === 'Enter') {
+            e.preventDefault();
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            if (ref.current) {
+              ref.current.textContent = value;
+            }
+            e.currentTarget.blur();
+          }
+        }}
+        className={`inline-editable word-editable inline whitespace-nowrap ${className}`}
+      >
+        {value}
+      </span>
+      <span
+        contentEditable={true}
+        suppressContentEditableWarning={true}
+        className="word-editable inline whitespace-nowrap"
+      >
+        {suffix}
+      </span>
     </span>
   );
 };

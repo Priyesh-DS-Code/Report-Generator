@@ -41,9 +41,9 @@ export const ReportQrCode: React.FC<ReportQrCodeProps> = ({ qrUrl, fileName }) =
       data-qr-url={qrUrl}
       data-qr-filename={fileName}
     >
-      <p className="text-right">
+      <p className="text-right whitespace-nowrap">
         <WordEditableText
-          className="drillbit-qr-caption inline-block"
+          className="drillbit-qr-caption inline whitespace-nowrap"
           ariaLabel="QR Code Caption"
         >
           A Unique QR Code use to View/Download/Share Pdf File

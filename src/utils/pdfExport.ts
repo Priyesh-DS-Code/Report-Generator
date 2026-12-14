@@ -104,6 +104,101 @@ export interface ExportReportPdfOptions {
   onProgress?: (currentPage: number, totalPages: number) => void;
 }
 
+async function waitForSheetAssets(sheet: HTMLElement): Promise<void> {
+  if (typeof document !== 'undefined' && 'fonts' in document && document.fonts?.ready) {
+    try {
+      await document.fonts.ready;
+    } catch {
+      // Ignore font readiness errors
+    }
+  }
+
+  const images = Array.from(sheet.querySelectorAll('img'));
+  await Promise.all(
+    images.map(async (img) => {
+      if (!img.complete) {
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', done, { once: true });
+          window.setTimeout(done, 2500);
+        });
+      }
+      if (typeof img.decode === 'function') {
+        try {
+          await img.decode();
+        } catch {
+          // Ignore decode errors on already-painted bitmaps
+        }
+      }
+    })
+  );
+}
+
+/**
+ * Temporarily prepares a `.report-sheet` for exact 1:1 visual PDF capture:
+ * - Forces `.no-print` elements (including SVG drag handles inside `<svg>`) to `display: none`
+ *   so native SVG cloning inside `html-to-image` cannot leak interactive handles.
+ * - Suppresses browser spellcheck underlines on `contenteditable` fields during capture.
+ * - Adds `.pdf-export-mode` directly on the sheet so `<foreignObject>` selectors match.
+ * Returns a cleanup callback that restores every modified node identically.
+ */
+function prepareSheetForExactCapture(sheet: HTMLElement): () => void {
+  const restoreCallbacks: Array<() => void> = [];
+
+  sheet.classList.add('pdf-export-mode');
+  restoreCallbacks.push(() => sheet.classList.remove('pdf-export-mode'));
+
+  const hiddenElements = sheet.querySelectorAll<Element>('.no-print, .pdf-screen-input');
+  hiddenElements.forEach((el) => {
+    if (el instanceof HTMLElement || el instanceof SVGElement) {
+      const prevDisplay = el.style.getPropertyValue('display');
+      const prevPriority = el.style.getPropertyPriority('display');
+      el.style.setProperty('display', 'none', 'important');
+      restoreCallbacks.push(() => {
+        if (prevDisplay) {
+          el.style.setProperty('display', prevDisplay, prevPriority);
+        } else {
+          el.style.removeProperty('display');
+        }
+      });
+    }
+  });
+
+  const staticValueElements = sheet.querySelectorAll<HTMLElement>('.pdf-static-value');
+  staticValueElements.forEach((el) => {
+    const prevDisplay = el.style.getPropertyValue('display');
+    const prevPriority = el.style.getPropertyPriority('display');
+    el.style.setProperty('display', 'inline', 'important');
+    restoreCallbacks.push(() => {
+      if (prevDisplay) {
+        el.style.setProperty('display', prevDisplay, prevPriority);
+      } else {
+        el.style.removeProperty('display');
+      }
+    });
+  });
+
+  const editableElements = sheet.querySelectorAll<HTMLElement>('[contenteditable="true"]');
+  editableElements.forEach((el) => {
+    const prevSpellcheck = el.getAttribute('spellcheck');
+    el.setAttribute('spellcheck', 'false');
+    restoreCallbacks.push(() => {
+      if (prevSpellcheck === null) {
+        el.removeAttribute('spellcheck');
+      } else {
+        el.setAttribute('spellcheck', prevSpellcheck);
+      }
+    });
+  });
+
+  return () => {
+    for (let idx = restoreCallbacks.length - 1; idx >= 0; idx--) {
+      restoreCallbacks[idx]();
+    }
+  };
+}
+
 /**
  * Captures every `.report-sheet` A4 page inside `container` at 2x print resolution
  * and triggers a direct browser `.pdf` file download.
@@ -122,6 +217,9 @@ export async function exportReportSheetsToPdf({
   if (document.activeElement instanceof HTMLElement) {
     document.activeElement.blur();
   }
+
+  // Clear any text selection highlight before capturing pages
+  window.getSelection()?.removeAllRanges();
 
   document.body.classList.add('pdf-export-mode');
 
@@ -142,42 +240,54 @@ export async function exportReportSheetsToPdf({
       const sheet = sheets[i];
       onProgress?.(i + 1, sheets.length);
 
-      syncFormAttributesForSerialization(sheet);
+      const restoreSheet = prepareSheetForExactCapture(sheet);
+      try {
+        syncFormAttributesForSerialization(sheet);
+        await waitForSheetAssets(sheet);
 
-      const rect = sheet.getBoundingClientRect();
-      const widthPx = Math.round(rect.width) || sheet.offsetWidth;
-      const heightPx = Math.round(rect.height) || sheet.offsetHeight;
+        // Wait one frame for inline display changes (static percentages & hidden handles) to settle
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-      const dataUrl = await toPng(sheet, {
-        pixelRatio: 2,
-        width: widthPx,
-        height: heightPx,
-        backgroundColor: '#ffffff',
-        skipFonts: true,
-        cacheBust: false,
-        filter: (node) => {
-          if (node instanceof Element && node.classList.contains('no-print')) {
-            return false;
-          }
-          return true;
-        },
-      });
+        const widthPx = Math.round(sheet.offsetWidth || sheet.getBoundingClientRect().width);
+        const heightPx = Math.round(sheet.offsetHeight || sheet.getBoundingClientRect().height);
 
-      if (i > 0) {
-        pdf.addPage('a4', 'portrait');
+        const dataUrl = await toPng(sheet, {
+          pixelRatio: 2,
+          width: widthPx,
+          height: heightPx,
+          backgroundColor: '#ffffff',
+          skipFonts: true,
+          cacheBust: false,
+          filter: (node) => {
+            if (
+              node instanceof Element &&
+              (node.classList.contains('no-print') ||
+                node.classList.contains('pdf-screen-input'))
+            ) {
+              return false;
+            }
+            return true;
+          },
+        });
+
+        if (i > 0) {
+          pdf.addPage('a4', 'portrait');
+        }
+
+        const placement = computePdfImagePlacement(widthPx, heightPx);
+        pdf.addImage(
+          dataUrl,
+          'PNG',
+          placement.x,
+          placement.y,
+          placement.widthMm,
+          placement.heightMm,
+          undefined,
+          'FAST'
+        );
+      } finally {
+        restoreSheet();
       }
-
-      const placement = computePdfImagePlacement(widthPx, heightPx);
-      pdf.addImage(
-        dataUrl,
-        'PNG',
-        placement.x,
-        placement.y,
-        placement.widthMm,
-        placement.heightMm,
-        undefined,
-        'FAST'
-      );
     }
 
     const pdfBlob = pdf.output('blob');

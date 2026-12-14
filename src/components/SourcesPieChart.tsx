@@ -107,15 +107,15 @@ export const SourcesPieChart: React.FC<SourcesPieChartProps> = ({
     }
   };
 
-  const journalWidthCh = Math.max(2, String(journalPercent).length) + 0.4;
-  const internetWidthCh = Math.max(2, String(internetPercent).length) + 0.4;
+  const journalWidthCh = Math.max(2, String(journalPercent).length) + 0.9;
+  const internetWidthCh = Math.max(2, String(internetPercent).length) + 0.9;
 
   return (
     <div className="flex flex-col items-center w-full">
       <div
         contentEditable={true}
         suppressContentEditableWarning={true}
-        className="drillbit-chart-title drillbit-sans word-editable text-center mb-1 px-1"
+        className="drillbit-chart-title drillbit-sans word-editable w-full whitespace-nowrap text-center mb-1 px-1"
       >
         Sources Type
       </div>
@@ -230,7 +230,7 @@ export const SourcesPieChart: React.FC<SourcesPieChartProps> = ({
           >
             Publication
           </div>
-          <label className="inline-flex items-center justify-center tabular-nums mt-0.5">
+          <label className="block whitespace-nowrap text-center tabular-nums mt-0.5">
             <span className="sr-only">Journal/Publication Percentage</span>
             <input
               type="number"
@@ -244,8 +244,9 @@ export const SourcesPieChart: React.FC<SourcesPieChartProps> = ({
                 const next = clampDecimalPercent(Number(e.target.value), 0, 100);
                 onChangeJournal(clampDecimalPercent(Math.min(next, 100 - internetPercent), 0, 100));
               }}
-              className="text-right bg-transparent border-b border-transparent hover:border-[#1967A3] focus:border-[#1967A3] focus:outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              className="pdf-screen-input text-right bg-transparent border-b border-transparent hover:border-[#1967A3] focus:border-[#1967A3] focus:outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
             />
+            <span className="pdf-static-value">{journalPercent}</span>
             <span>%</span>
           </label>
         </div>
@@ -269,7 +270,7 @@ export const SourcesPieChart: React.FC<SourcesPieChartProps> = ({
           >
             Internet
           </div>
-          <label className="inline-flex items-center justify-center tabular-nums mt-0.5">
+          <label className="block whitespace-nowrap text-center tabular-nums mt-0.5">
             <span className="sr-only">Internet Percentage</span>
             <input
               type="number"
@@ -283,8 +284,9 @@ export const SourcesPieChart: React.FC<SourcesPieChartProps> = ({
                 const next = clampDecimalPercent(Number(e.target.value), 0, 100);
                 onChangeInternet(clampDecimalPercent(Math.min(next, 100 - journalPercent), 0, 100));
               }}
-              className="text-right bg-transparent border-b border-transparent hover:border-[#1967A3] focus:border-[#1967A3] focus:outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              className="pdf-screen-input text-right bg-transparent border-b border-transparent hover:border-[#1967A3] focus:border-[#1967A3] focus:outline-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
             />
+            <span className="pdf-static-value">{internetPercent}</span>
             <span>%</span>
           </label>
         </div>

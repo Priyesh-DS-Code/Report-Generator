@@ -395,7 +395,7 @@
 }
 
 /* Official DrillBit tiny solid crimson superscript source badge sitting at the top-left of matched text
-   Zero-width anchor ensures the highlight background starts flush on the very first character with zero leading blank space */
+   Zero-width anchor keeps the highlight flush on the first character and identical between live DOM and PDF export */
 .source-sup {
   display: inline-block;
   position: relative;
@@ -403,8 +403,9 @@
   height: 0;
   overflow: visible;
   vertical-align: text-top;
-  font-size: 0;
-  line-height: 0;
+  font-size: 0 !important;
+  line-height: 0 !important;
+  color: transparent !important;
   user-select: none;
   cursor: pointer;
 }
@@ -431,9 +432,21 @@
   z-index: 2;
 }
 
+.pdf-static-value {
+  display: none;
+}
+
 /* Clean static print appearance while capturing A4 sheets for direct PDF download */
 .pdf-export-mode .no-print {
   display: none !important;
+}
+
+.pdf-export-mode .pdf-screen-input {
+  display: none !important;
+}
+
+.pdf-export-mode .pdf-static-value {
+  display: inline !important;
 }
 
 .pdf-export-mode .report-sheet {
@@ -454,6 +467,11 @@
 .pdf-export-mode .word-editable,
 .pdf-export-mode [contenteditable="true"] {
   outline: none !important;
+  caret-color: transparent !important;
+}
+
+.pdf-export-mode .word-editable:focus,
+.pdf-export-mode [contenteditable="true"]:focus {
   background-color: transparent !important;
 }
 
@@ -473,8 +491,13 @@
     print-color-adjust: exact !important;
   }
 
-  .no-print {
+  .no-print,
+  .pdf-screen-input {
     display: none !important;
+  }
+
+  .pdf-static-value {
+    display: inline !important;
   }
 
   .print-container {
@@ -510,9 +533,13 @@
   [contenteditable="true"],
   [contenteditable="true"]:hover,
   [contenteditable="true"]:focus {
-    background: transparent !important;
     outline: none !important;
     box-shadow: none !important;
     caret-color: transparent !important;
+  }
+
+  .word-editable:focus,
+  [contenteditable="true"]:focus {
+    background-color: transparent !important;
   }
 }

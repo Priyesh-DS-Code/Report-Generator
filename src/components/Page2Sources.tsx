@@ -53,7 +53,7 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
             <div className="mt-4 flex items-center justify-between gap-4 pb-2 border-b border-[#888888]">
               <WordEditableText
                 as="h2"
-                className="drillbit-page2-title tracking-normal"
+                className="drillbit-page2-title tracking-normal whitespace-nowrap shrink-0"
                 ariaLabel="Page 2 Report Heading"
               >
                 DrillBit Similarity Report
@@ -93,7 +93,7 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
               >
                 {overallSimilarity}
               </div>
-              <WordEditableText className="mt-2.5 drillbit-sans drillbit-page2-metric-label">
+              <WordEditableText className="mt-2.5 drillbit-sans drillbit-page2-metric-label whitespace-nowrap">
                 SIMILARITY %
               </WordEditableText>
             </div>
@@ -106,7 +106,7 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
               >
                 {sources.length}
               </div>
-              <WordEditableText className="mt-3 drillbit-sans drillbit-page2-metric-label">
+              <WordEditableText className="mt-3 drillbit-sans drillbit-page2-metric-label whitespace-nowrap">
                 MATCHED SOURCES
               </WordEditableText>
             </div>
@@ -120,7 +120,7 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
               >
                 {gradeInfo.grade}
               </div>
-              <WordEditableText className="mt-2.5 drillbit-sans drillbit-page2-metric-label">
+              <WordEditableText className="mt-2.5 drillbit-sans drillbit-page2-metric-label whitespace-nowrap">
                 GRADE
               </WordEditableText>
             </div>
@@ -144,17 +144,17 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
           <table className="w-full border-collapse text-[12px]">
             <thead>
               <tr style={{ borderBottom: '1px solid #666666' }}>
-                <th className="py-2.5 pl-1 pr-3 text-left w-[108px] drillbit-sans drillbit-page2-th">
-                  <WordEditableText className="drillbit-sans">LOCATION</WordEditableText>
+                <th className="py-2.5 pl-1 pr-3 text-left w-[108px] drillbit-sans drillbit-page2-th whitespace-nowrap">
+                  <WordEditableText className="drillbit-sans whitespace-nowrap">LOCATION</WordEditableText>
                 </th>
-                <th className="py-2.5 px-2 text-left drillbit-sans drillbit-page2-th">
-                  <WordEditableText className="drillbit-sans">MATCHED DOMAIN</WordEditableText>
+                <th className="py-2.5 px-2 text-left drillbit-sans drillbit-page2-th whitespace-nowrap">
+                  <WordEditableText className="drillbit-sans whitespace-nowrap">MATCHED DOMAIN</WordEditableText>
                 </th>
-                <th className="py-2.5 px-3 text-center w-[64px] drillbit-sans drillbit-page2-th">
-                  <WordEditableText className="drillbit-sans">%</WordEditableText>
+                <th className="py-2.5 px-3 text-center w-[64px] drillbit-sans drillbit-page2-th whitespace-nowrap">
+                  <WordEditableText className="drillbit-sans whitespace-nowrap">%</WordEditableText>
                 </th>
-                <th className="py-2.5 pl-3 pr-1 text-left w-[124px] drillbit-sans drillbit-page2-th">
-                  <WordEditableText className="drillbit-sans">SOURCE TYPE</WordEditableText>
+                <th className="py-2.5 pl-3 pr-1 text-left w-[138px] drillbit-sans drillbit-page2-th whitespace-nowrap">
+                  <WordEditableText className="drillbit-sans whitespace-nowrap">SOURCE TYPE</WordEditableText>
                 </th>
                 <th className="no-print py-2.5 px-1 text-center font-bold w-[28px]">
                   <span className="sr-only">Actions</span>
@@ -231,12 +231,12 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
                       </td>
 
                       {/* Directly Editable Source Type */}
-                      <td className="py-3 pl-3 pr-1 text-[11.5px] text-[#444444] align-top">
+                      <td className="py-3 pl-3 pr-1 text-[11.5px] text-[#444444] align-top whitespace-nowrap">
                         <InlineEditable
                           value={src.sourceType}
                           onChange={(v) => onUpdateSource(src.id, { sourceType: v })}
                           ariaLabel={`Source ${index + 1} Type`}
-                          className="w-full text-[#444444]"
+                          className="w-full text-[#444444] whitespace-nowrap"
                         />
                       </td>
 

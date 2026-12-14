@@ -763,7 +763,7 @@ export default function App() {
       {dragActive && (
         <div className="no-print fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-6 pointer-events-none">
           <div className="bg-white border-2 border-dashed border-[#c81e2b] rounded-xl px-10 py-8 text-center shadow-2xl">
-            <p className="text-lg font-bold text-slate-900">Drop your .docx manuscript here</p>
+            <p className="text-lg font-bold text-slate-900">Drop your .docx or .pdf manuscript here</p>
             <p className="text-sm text-slate-600 mt-1">
               Text, tables, and embedded images will be parsed into your DrillBit report.
             </p>
