@@ -20,6 +20,7 @@ interface WordFormattingToolbarProps {
   activeBodyPageIndex: number;
   bodyPageCount: number;
   sourceBadgeNumber: number;
+  maxSourceIndex: number;
   recalcNotice: string | null;
   onFormatCommand: (command: 'bold' | 'italic' | 'underline' | 'justifyLeft' | 'justifyCenter' | 'justifyFull') => void;
   onApplyHighlight: (color: HighlightColor) => void;
@@ -37,6 +38,7 @@ export const WordFormattingToolbar: React.FC<WordFormattingToolbarProps> = ({
   activeBodyPageIndex,
   bodyPageCount,
   sourceBadgeNumber,
+  maxSourceIndex,
   recalcNotice,
   onFormatCommand,
   onApplyHighlight,
@@ -159,17 +161,18 @@ export const WordFormattingToolbar: React.FC<WordFormattingToolbarProps> = ({
           <label className="inline-flex items-center gap-1 ml-1 pl-1.5 pr-1 py-0.5 rounded border border-slate-200 bg-slate-50 text-[11px] text-slate-700">
             <span className="font-semibold text-[#c81e2b]">#</span>
             <select
-              aria-label="Source badge number 1 to 9"
-              title="Add or edit red source number (1–9)"
+              aria-label={`Source badge number 1 to ${Math.max(10, maxSourceIndex)}`}
+              title={`Add or edit red source number (1–${Math.max(10, maxSourceIndex)})`}
               value={sourceBadgeNumber}
               onChange={(e) => {
-                const next = Math.max(1, Math.min(9, Number(e.target.value) || 1));
+                const upper = Math.max(10, maxSourceIndex);
+                const next = Math.max(1, Math.min(upper, Number(e.target.value) || 1));
                 onChangeSourceBadgeNumber(next);
                 onApplySourceBadgeNumber(next);
               }}
               className="bg-transparent font-bold text-slate-900 focus:outline-none cursor-pointer tabular-nums"
             >
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+              {Array.from({ length: Math.max(10, maxSourceIndex) }, (_, i) => i + 1).map((n) => (
                 <option key={n} value={n}>
                   {n}
                 </option>

@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { Download, Loader2, Printer } from 'lucide-react';
+import { ArrowLeft, Download, Loader2, Printer } from 'lucide-react';
 import type {
   ChartStats,
   DatabaseSettings,
@@ -18,9 +18,7 @@ import {
   getOverallSimilarity,
   syncSourcesToChartPercentages,
 } from './utils/reportMath';
-import { autoHighlightBlocks } from './utils/highlightEngine';
 import {
-  autoHighlightHtmlPages,
   blocksToDocPages,
   clearHighlightsInHtml,
   countWordsAndPages,
@@ -29,6 +27,16 @@ import {
   sanitizeDocHtml,
   splitHtmlAtMarker,
 } from './utils/docPageEditor';
+import {
+  applyRealPlagiarismHighlightsToPages,
+  candidatesToMatchedSources,
+  dedupeSourcesByDomain,
+  extractEligibleParagraphsFromPages,
+  type PlagiarismMatchPhrase,
+  type RealPlagiarismAnalyzeResponse,
+  type RealPlagiarismSourceCandidate,
+} from './utils/plagiarismMatcher';
+import { scalePlagiarismHighlightsToPercent } from './utils/highlightScaler';
 import { parseDocxArrayBuffer } from './utils/docxParser';
 import { parsePdfArrayBuffer } from './utils/pdfParser';
 import { buildPdfFileName, exportReportSheetsToPdf } from './utils/pdfExport';
@@ -41,8 +49,35 @@ import {
 } from './components/DocumentBodyPages';
 import { ControlsDrawer } from './components/ControlsDrawer';
 import { WordFormattingToolbar } from './components/WordFormattingToolbar';
+import {
+  ReportSuiteLauncher,
+  type ReportSuiteOptionId,
+} from './components/ReportSuiteLauncher';
+import { DrillBitAiStudio } from './components/DrillBitAiStudio';
+import { DrillBitCombinedStudio } from './components/DrillBitCombinedStudio';
+
+function getInitialActiveOption(): ReportSuiteOptionId | null {
+  if (typeof window === 'undefined') return null;
+  if (parseQrRoute(window.location.pathname, window.location.search)) {
+    return 'drillbit-plagiarism';
+  }
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('tool') === 'drillbit-plagiarism-ai') {
+    return 'drillbit-plagiarism-ai';
+  }
+  if (params.get('tool') === 'drillbit-ai') {
+    return 'drillbit-ai';
+  }
+  if (params.get('autostart') === '1' || params.get('tool') === 'drillbit-plagiarism') {
+    return 'drillbit-plagiarism';
+  }
+  return null;
+}
 
 export default function App() {
+  const [activeOption, setActiveOption] = useState<ReportSuiteOptionId | null>(() =>
+    getInitialActiveOption()
+  );
   const [report, setReport] = useState<ReportState>(() => createInitialReportState());
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [toolMode, setToolMode] = useState<HighlightToolMode>('select');
@@ -56,6 +91,11 @@ export default function App() {
   const [pdfExporting, setPdfExporting] = useState(false);
   const [pdfProgress, setPdfProgress] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [targetSourceCount, setTargetSourceCount] = useState<number>(8);
+  const [plagiarismScanning, setPlagiarismScanning] = useState(false);
+  const [addingSources, setAddingSources] = useState(false);
+  const [plagiarismNotice, setPlagiarismNotice] = useState<string | null>(null);
+  const [plagiarismError, setPlagiarismError] = useState<string | null>(null);
   const [qrScanNotice, setQrScanNotice] = useState<{
     status: 'loading' | 'generating' | 'done' | 'error';
     fileName: string;
@@ -66,6 +106,12 @@ export default function App() {
   const recalcTimerRef = useRef<number | null>(null);
   const isHydratingQrRef = useRef(false);
   const qrAutoExportPendingRef = useRef<{ submissionId: string; fileName: string } | null>(null);
+  const suggestedSourceQueueRef = useRef<{
+    reportKey: string;
+    candidates: RealPlagiarismSourceCandidate[];
+  }>({ reportKey: '', candidates: [] });
+  const reportRef = useRef<ReportState>(report);
+  reportRef.current = report;
 
   const overallSimilarity = getOverallSimilarity(
     report.charts.journalPercent,
@@ -79,12 +125,46 @@ export default function App() {
     }));
   }, []);
 
-  const updateCharts = useCallback((patch: Partial<ChartStats>) => {
-    setReport((prev) => ({
-      ...prev,
-      charts: { ...prev.charts, ...patch },
-    }));
-  }, []);
+  const getFlushedPages = useCallback(
+    (fallbackPages: DocPage[]): DocPage[] => {
+      return docBodyRef.current?.flushAllPagesToState() ?? fallbackPages;
+    },
+    []
+  );
+
+  const updateCharts = useCallback(
+    (patch: Partial<ChartStats>) => {
+      const similarityChanged =
+        patch.journalPercent !== undefined || patch.internetPercent !== undefined;
+
+      if (!similarityChanged) {
+        setReport((prev) => ({
+          ...prev,
+          charts: { ...prev.charts, ...patch },
+        }));
+        return;
+      }
+
+      const current = reportRef.current;
+      const nextJournal = patch.journalPercent ?? current.charts.journalPercent;
+      const nextInternet = patch.internetPercent ?? current.charts.internetPercent;
+      const nextSimilarity = nextJournal + nextInternet;
+      const flushedPages = getFlushedPages(current.docPages);
+      const { pages: scaledPages } = scalePlagiarismHighlightsToPercent(
+        flushedPages,
+        nextSimilarity,
+        current.matchedSources
+      );
+
+      setReport((prev) => ({
+        ...prev,
+        charts: { ...prev.charts, ...patch },
+        docPages: scaledPages,
+      }));
+      setDocSyncVersion((v) => v + 1);
+    },
+    [getFlushedPages]
+  );
 
   const updateExclude = useCallback((patch: Partial<ExcludeSettings>) => {
     setReport((prev) => ({
@@ -116,41 +196,65 @@ export default function App() {
     };
   };
 
-  const handleToggleSyncSources = useCallback((sync: boolean) => {
-    setReport((prev) => {
-      const next = { ...prev, syncSourcesToOverall: sync };
-      return applySyncedSources(prev.matchedSources, sync, next);
-    });
-  }, []);
+  const applySyncedSourcesAndHighlights = useCallback(
+    (sources: MatchedSource[], shouldSync: boolean) => {
+      const current = reportRef.current;
+      if (!shouldSync) {
+        setReport((prev) => ({
+          ...prev,
+          syncSourcesToOverall: shouldSync,
+          matchedSources: sources,
+        }));
+        return;
+      }
 
-  const handleUpdateSource = useCallback((id: string, patch: Partial<MatchedSource>) => {
-    setReport((prev) => {
-      const sources = prev.matchedSources.map((s) => (s.id === id ? { ...s, ...patch } : s));
-      return applySyncedSources(sources, prev.syncSourcesToOverall, prev);
-    });
-  }, []);
+      const { journalPercent, internetPercent } = syncSourcesToChartPercentages(sources);
+      const nextSimilarity = journalPercent + internetPercent;
+      const flushedPages = getFlushedPages(current.docPages);
+      const { pages: scaledPages } = scalePlagiarismHighlightsToPercent(
+        flushedPages,
+        nextSimilarity,
+        sources
+      );
 
-  const handleAddSource = useCallback(() => {
-    setReport((prev) => {
-      const nextRank = prev.matchedSources.length + 1;
-      const newSource: MatchedSource = {
-        id: `src-${Date.now().toString(36)}-${nextRank}`,
-        similarityPercent: 1,
-        matchedDomain: 'sciencedirect.com',
-        location: `Page ${Math.min(prev.metadata.totalPages, 2 + nextRank)}`,
-        sourceType: nextRank % 2 === 0 ? 'Publication' : 'Internet Data',
-      };
-      const sources = [...prev.matchedSources, newSource];
-      return applySyncedSources(sources, prev.syncSourcesToOverall, prev);
-    });
-  }, []);
+      setReport((prev) => ({
+        ...prev,
+        syncSourcesToOverall: shouldSync,
+        matchedSources: sources,
+        charts: {
+          ...prev.charts,
+          journalPercent,
+          internetPercent,
+        },
+        docPages: scaledPages,
+      }));
+      setDocSyncVersion((v) => v + 1);
+    },
+    [getFlushedPages]
+  );
 
-  const handleRemoveSource = useCallback((id: string) => {
-    setReport((prev) => {
-      const sources = prev.matchedSources.filter((s) => s.id !== id);
-      return applySyncedSources(sources, prev.syncSourcesToOverall, prev);
-    });
-  }, []);
+  const handleToggleSyncSources = useCallback(
+    (sync: boolean) => {
+      applySyncedSourcesAndHighlights(reportRef.current.matchedSources, sync);
+    },
+    [applySyncedSourcesAndHighlights]
+  );
+
+  const handleUpdateSource = useCallback(
+    (id: string, patch: Partial<MatchedSource>) => {
+      const current = reportRef.current;
+      const sources = current.matchedSources.map((s) => (s.id === id ? { ...s, ...patch } : s));
+      if (current.syncSourcesToOverall && (patch.similarityPercent !== undefined || patch.sourceType !== undefined)) {
+        applySyncedSourcesAndHighlights(sources, true);
+        return;
+      }
+      setReport((prev) => {
+        const nextSources = prev.matchedSources.map((s) => (s.id === id ? { ...s, ...patch } : s));
+        return applySyncedSources(nextSources, prev.syncSourcesToOverall, prev);
+      });
+    },
+    [applySyncedSourcesAndHighlights]
+  );
 
   // Quiet commit from contentEditable onBlur — intentionally does NOT bump docSyncVersion
   // so typing cursor position never resets
@@ -161,11 +265,20 @@ export default function App() {
     }));
   }, []);
 
-  const getFlushedPages = useCallback(
-    (fallbackPages: DocPage[]): DocPage[] => {
-      return docBodyRef.current?.flushAllPagesToState() ?? fallbackPages;
+  const handleRemoveSource = useCallback(
+    (id: string) => {
+      const current = reportRef.current;
+      const sources = current.matchedSources.filter((s) => s.id !== id);
+      if (current.syncSourcesToOverall) {
+        applySyncedSourcesAndHighlights(sources, true);
+        return;
+      }
+      setReport((prev) => ({
+        ...prev,
+        matchedSources: prev.matchedSources.filter((s) => s.id !== id),
+      }));
     },
-    []
+    [applySyncedSourcesAndHighlights]
   );
 
   const handleRegenerateId = useCallback(() => {
@@ -176,14 +289,261 @@ export default function App() {
     updateMetadata({ submissionDate: formatTimestamp(new Date()) });
   }, [updateMetadata]);
 
-  const handleAutoHighlight = useCallback(() => {
-    const flushed = getFlushedPages(report.docPages);
-    setReport((prev) => ({
-      ...prev,
-      docPages: autoHighlightHtmlPages(flushed, prev.matchedSources.length),
-    }));
-    setDocSyncVersion((v) => v + 1);
-  }, [getFlushedPages, report.docPages]);
+  const handleRunRealPlagiarismScan = useCallback(
+    async (
+      desiredCount?: number,
+      overrideDoc?: { title: string; docPages: DocPage[]; totalPages: number }
+    ) => {
+      const count = Math.max(1, Math.min(12, Math.round(desiredCount ?? targetSourceCount)));
+      const currentReport = reportRef.current;
+      const flushedPages = overrideDoc?.docPages ?? getFlushedPages(currentReport.docPages);
+      const docTitle = overrideDoc?.title ?? currentReport.metadata.title;
+      const totalPages = overrideDoc?.totalPages ?? currentReport.metadata.totalPages;
+      const reportKey = `${docTitle.trim().toLowerCase()}::${flushedPages.length}`;
+
+      const eligibleParagraphs = extractEligibleParagraphsFromPages(flushedPages).map((p) => p.text);
+
+      setPlagiarismError(null);
+      setPlagiarismNotice(null);
+      setPlagiarismScanning(true);
+
+      try {
+        const resp = await fetch('/api/plagiarism/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: docTitle,
+            paragraphs: eligibleParagraphs,
+            targetSourceCount: count,
+            excludeDomains: [],
+          }),
+        });
+
+        const payload = (await resp.json().catch(() => ({}))) as Partial<
+          RealPlagiarismAnalyzeResponse & { error?: string }
+        >;
+        if (!resp.ok || !Array.isArray(payload.sources)) {
+          throw new Error(
+            payload.error || 'Unable to run real web plagiarism scan. Please try again.'
+          );
+        }
+
+        const uniquePool = dedupeSourcesByDomain(payload.sources, [], count + 6);
+        const primaryCandidates = uniquePool.slice(0, count);
+        const queuedExtras = uniquePool.slice(count);
+
+        suggestedSourceQueueRef.current = {
+          reportKey,
+          candidates: queuedExtras,
+        };
+
+        const matchPhrases: PlagiarismMatchPhrase[] = [];
+        primaryCandidates.forEach((cand, idx) => {
+          const rank = idx + 1;
+          cand.matchedPhrases.forEach((phrase) => {
+            matchPhrases.push({ phrase, sourceRank: rank });
+          });
+        });
+
+        const {
+          pages: highlightedPages,
+          appliedCount,
+          matchedLocationsBySource,
+        } = applyRealPlagiarismHighlightsToPages(
+          flushedPages,
+          matchPhrases,
+          primaryCandidates.length,
+          false
+        );
+
+        const nextSources = candidatesToMatchedSources(
+          primaryCandidates,
+          1,
+          totalPages,
+          matchedLocationsBySource
+        );
+        const { journalPercent, internetPercent } = syncSourcesToChartPercentages(nextSources);
+
+        setReport((prev) => ({
+          ...prev,
+          matchedSources: nextSources,
+          docPages: highlightedPages,
+          charts: {
+            ...prev.charts,
+            journalPercent,
+            internetPercent,
+          },
+        }));
+        setDocSyncVersion((v) => v + 1);
+        setPlagiarismNotice(
+          `Matched ${nextSources.length} unique report-related websites and highlighted ${appliedCount} real web passage${appliedCount === 1 ? '' : 's'}.`
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Unable to complete real web plagiarism scan.';
+        setPlagiarismError(message);
+      } finally {
+        setPlagiarismScanning(false);
+      }
+    },
+    [getFlushedPages, targetSourceCount]
+  );
+
+  const handleAddSources = useCallback(
+    async (countToAdd: number) => {
+      const safeAddCount = Math.max(1, Math.min(10, Math.round(countToAdd || 1)));
+      const currentReport = reportRef.current;
+      const flushedPages = getFlushedPages(currentReport.docPages);
+      const docTitle = currentReport.metadata.title;
+      const reportKey = `${docTitle.trim().toLowerCase()}::${flushedPages.length}`;
+      const existingDomains = currentReport.matchedSources.map((s) => s.matchedDomain);
+
+      setPlagiarismError(null);
+      setAddingSources(true);
+
+      try {
+        // First pull any unused unique report-related sites already queued for this exact report
+        let chosen: RealPlagiarismSourceCandidate[] = [];
+        if (suggestedSourceQueueRef.current.reportKey === reportKey) {
+          const usableFromQueue = dedupeSourcesByDomain(
+            suggestedSourceQueueRef.current.candidates,
+            existingDomains,
+            safeAddCount
+          );
+          chosen = usableFromQueue;
+          const chosenKeys = new Set(chosen.map((c) => c.matchedDomain.toLowerCase()));
+          suggestedSourceQueueRef.current.candidates =
+            suggestedSourceQueueRef.current.candidates.filter(
+              (c) => !chosenKeys.has(c.matchedDomain.toLowerCase())
+            );
+        } else {
+          suggestedSourceQueueRef.current = { reportKey, candidates: [] };
+        }
+
+        const stillNeeded = safeAddCount - chosen.length;
+        if (stillNeeded > 0) {
+          const allExcluded = [
+            ...existingDomains,
+            ...chosen.map((c) => c.matchedDomain),
+          ];
+          const eligibleParagraphs = extractEligibleParagraphsFromPages(flushedPages).map(
+            (p) => p.text
+          );
+
+          const resp = await fetch('/api/plagiarism/suggest-source', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: docTitle,
+              paragraphs: eligibleParagraphs,
+              existingDomains: allExcluded,
+              count: stillNeeded,
+            }),
+          });
+
+          const payload = (await resp.json().catch(() => ({}))) as Partial<
+            RealPlagiarismAnalyzeResponse & { error?: string }
+          >;
+          if (!resp.ok || !Array.isArray(payload.sources)) {
+            throw new Error(
+              payload.error || 'Unable to find another related website for this report.'
+            );
+          }
+
+          const freshUnique = dedupeSourcesByDomain(
+            payload.sources,
+            allExcluded,
+            stillNeeded + 5
+          );
+          const taken = freshUnique.slice(0, stillNeeded);
+          const extras = freshUnique.slice(stillNeeded);
+          chosen = [...chosen, ...taken];
+          suggestedSourceQueueRef.current = {
+            reportKey,
+            candidates: [...suggestedSourceQueueRef.current.candidates, ...extras],
+          };
+        }
+
+        if (chosen.length === 0) {
+          throw new Error('No additional unique websites were found for this report.');
+        }
+
+        const latestReport = reportRef.current;
+        const startRank = latestReport.matchedSources.length + 1;
+        const newTotalSources = latestReport.matchedSources.length + chosen.length;
+
+        const newMatchPhrases: PlagiarismMatchPhrase[] = [];
+        chosen.forEach((cand, idx) => {
+          const rank = startRank + idx;
+          cand.matchedPhrases.forEach((phrase) => {
+            newMatchPhrases.push({ phrase, sourceRank: rank });
+          });
+        });
+
+        const {
+          pages: updatedPages,
+          appliedCount,
+          matchedLocationsBySource,
+        } = applyRealPlagiarismHighlightsToPages(
+          flushedPages,
+          newMatchPhrases,
+          newTotalSources,
+          true
+        );
+
+        const appendedSources = candidatesToMatchedSources(
+          chosen,
+          startRank,
+          latestReport.metadata.totalPages,
+          matchedLocationsBySource
+        );
+
+        setReport((prev) => {
+          const mergedSources = [...prev.matchedSources, ...appendedSources];
+          const withSync = applySyncedSources(mergedSources, prev.syncSourcesToOverall, prev);
+          return {
+            ...withSync,
+            docPages: appliedCount > 0 ? updatedPages : prev.docPages,
+          };
+        });
+
+        if (appliedCount > 0) {
+          setDocSyncVersion((v) => v + 1);
+        }
+
+        const addedLabel =
+          appendedSources.length === 1
+            ? `Added ${appendedSources[0].matchedDomain}`
+            : `Added ${appendedSources.length} unique report-related websites`;
+        setPlagiarismNotice(
+          appliedCount > 0
+            ? `${addedLabel} and highlighted ${appliedCount} real matching passage${appliedCount === 1 ? '' : 's'}.`
+            : `${addedLabel} to Matched Sources.`
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Unable to add another report-related website.';
+        setPlagiarismError(message);
+      } finally {
+        setAddingSources(false);
+      }
+    },
+    [getFlushedPages]
+  );
+
+  const handleFillSourcesTo = useCallback(
+    (targetTotal: number) => {
+      const currentLen = reportRef.current.matchedSources.length;
+      const needed = targetTotal - currentLen;
+      if (needed <= 0) return;
+      void handleAddSources(needed);
+    },
+    [handleAddSources]
+  );
 
   const handleClearHighlights = useCallback(() => {
     const flushed = getFlushedPages(report.docPages);
@@ -341,29 +701,38 @@ export default function App() {
 
       const freshId = generateSubmissionId();
       const exactNow = formatTimestamp(new Date());
+      const docPages = blocksToDocPages(parsed.blocks);
+      const computed = countWordsAndPages(docPages);
+      const computedTotalPages = Math.max(computed.totalPages, parsed.pageCount);
 
-      setReport((prev) => {
-        const highlightedBlocks = autoHighlightBlocks(parsed.blocks, prev.matchedSources);
-        const docPages = blocksToDocPages(highlightedBlocks);
-        const computed = countWordsAndPages(docPages);
-        return {
-          ...prev,
-          metadata: {
-            ...prev.metadata,
-            title: parsed.title,
-            authorName: parsed.authorName,
-            submissionId: freshId,
-            submissionDate: exactNow,
-            totalWords: parsed.wordCount || computed.totalWords,
-            totalPages: Math.max(computed.totalPages, parsed.pageCount),
-            fileName: file.name,
-          },
-          blocks: highlightedBlocks,
-          docPages,
-        };
-      });
+      suggestedSourceQueueRef.current = { reportKey: '', candidates: [] };
+      setPlagiarismError(null);
+      setPlagiarismNotice(null);
+
+      setReport((prev) => ({
+        ...prev,
+        metadata: {
+          ...prev.metadata,
+          title: parsed.title,
+          authorName: parsed.authorName,
+          submissionId: freshId,
+          submissionDate: exactNow,
+          totalWords: parsed.wordCount || computed.totalWords,
+          totalPages: computedTotalPages,
+          fileName: file.name,
+        },
+        blocks: parsed.blocks,
+        docPages,
+      }));
       setActiveBodyPageIndex(0);
       setDocSyncVersion((v) => v + 1);
+
+      // Immediately scan real web plagiarism & report-related websites for the uploaded manuscript
+      void handleRunRealPlagiarismScan(targetSourceCount, {
+        title: parsed.title,
+        docPages,
+        totalPages: computedTotalPages,
+      });
     } catch (err) {
       const message =
         err instanceof Error
@@ -373,7 +742,7 @@ export default function App() {
     } finally {
       setUploadLoading(false);
     }
-  }, []);
+  }, [handleRunRealPlagiarismScan, targetSourceCount]);
 
   const uploadPdfToQrCache = useCallback(
     async (submissionId: string, fileName: string, pdfBlob: Blob) => {
@@ -396,7 +765,7 @@ export default function App() {
 
   // Quietly sync live report state to backend so scanning the QR code always has the latest edits
   useEffect(() => {
-    if (isHydratingQrRef.current) return;
+    if (activeOption !== 'drillbit-plagiarism' || isHydratingQrRef.current) return;
     const safeId = sanitizeSubmissionId(report.metadata.submissionId);
     const fileName = buildPdfFileName(report.metadata.authorName);
 
@@ -411,7 +780,7 @@ export default function App() {
     }, 350);
 
     return () => window.clearTimeout(timer);
-  }, [report]);
+  }, [activeOption, report]);
 
   // Detect QR scan landing route (`/qr/:id/db_report_<Author_Name>.pdf`) and hydrate + auto-generate report
   useEffect(() => {
@@ -615,6 +984,31 @@ export default function App() {
     }
   };
 
+  if (activeOption === 'drillbit-plagiarism-ai') {
+    return <DrillBitCombinedStudio onBackToLauncher={() => setActiveOption(null)} />;
+  }
+
+  if (activeOption === 'drillbit-ai') {
+    return <DrillBitAiStudio onBackToLauncher={() => setActiveOption(null)} />;
+  }
+
+  if (activeOption !== 'drillbit-plagiarism') {
+    return (
+      <ReportSuiteLauncher
+        onSelectOption={(optionId) => {
+          if (
+            optionId === 'drillbit-plagiarism' ||
+            optionId === 'drillbit-ai' ||
+            optionId === 'drillbit-plagiarism-ai'
+          ) {
+            setActiveOption(optionId);
+            window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+          }
+        }}
+      />
+    );
+  }
+
   return (
     <div
       className="min-h-screen bg-slate-200/75 text-slate-900"
@@ -624,12 +1018,23 @@ export default function App() {
     >
       {/* Clean 3-Zone Top Bar (Hidden in Print) */}
       <header className="no-print sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-8">
-        <a
-          href="#page-1"
-          className="text-[16px] font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-        >
-          <span style={{ color: '#c81e2b' }}>DrillBit</span> Report Studio
-        </a>
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveOption(null)}
+            aria-label="Back to all report options"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>All Tools</span>
+          </button>
+          <a
+            href="#page-1"
+            className="text-[16px] font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          >
+            <span style={{ color: '#c81e2b' }}>DrillBit</span> Plagiarism
+          </a>
+        </div>
 
         <nav
           aria-label="Report sections"
@@ -687,6 +1092,7 @@ export default function App() {
         activeBodyPageIndex={activeBodyPageIndex}
         bodyPageCount={report.docPages.length}
         sourceBadgeNumber={defaultSourceIndex}
+        maxSourceIndex={Math.max(10, report.matchedSources.length)}
         recalcNotice={recalcNotice}
         onFormatCommand={handleFormatCommand}
         onApplyHighlight={handleApplyHighlight}
@@ -709,6 +1115,10 @@ export default function App() {
         defaultSourceIndex={defaultSourceIndex}
         uploadLoading={uploadLoading}
         uploadError={uploadError}
+        plagiarismScanning={plagiarismScanning}
+        targetSourceCount={targetSourceCount}
+        plagiarismNotice={plagiarismNotice}
+        plagiarismError={plagiarismError}
         pdfExporting={pdfExporting}
         pdfProgress={pdfProgress}
         pdfError={pdfError}
@@ -718,7 +1128,8 @@ export default function App() {
         onUpdateCharts={updateCharts}
         onChangeToolMode={setToolMode}
         onChangeDefaultSourceIndex={setDefaultSourceIndex}
-        onAutoHighlight={handleAutoHighlight}
+        onChangeTargetSourceCount={setTargetSourceCount}
+        onScanRealPlagiarism={handleRunRealPlagiarismScan}
         onClearHighlights={handleClearHighlights}
         onDownloadPdf={handleDownloadPdf}
         onPrint={handlePrint}
@@ -800,9 +1211,15 @@ export default function App() {
               overallSimilarity={overallSimilarity}
               sources={report.matchedSources}
               syncSourcesToOverall={report.syncSourcesToOverall}
+              plagiarismScanning={plagiarismScanning}
+              addingSources={addingSources}
+              plagiarismNotice={plagiarismNotice}
+              plagiarismError={plagiarismError}
               onToggleSyncSources={handleToggleSyncSources}
               onUpdateSource={handleUpdateSource}
-              onAddSource={handleAddSource}
+              onAddSources={handleAddSources}
+              onFillSourcesTo={handleFillSourcesTo}
+              onScanRealPlagiarism={handleRunRealPlagiarismScan}
               onRemoveSource={handleRemoveSource}
             />
           </div>
@@ -818,7 +1235,7 @@ export default function App() {
               activePageIndex={activeBodyPageIndex}
               toolMode={toolMode}
               defaultSourceIndex={defaultSourceIndex}
-              maxSourceIndex={Math.max(9, report.matchedSources.length)}
+              maxSourceIndex={Math.max(10, report.matchedSources.length)}
               onSelectActivePage={setActiveBodyPageIndex}
               onCommitPageHtml={handleCommitPageHtml}
             />

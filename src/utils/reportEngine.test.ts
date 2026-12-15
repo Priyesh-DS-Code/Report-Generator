@@ -662,5 +662,370 @@ test('parsePdfArrayBuffer parses real multi-page PDF documents with metadata, he
   );
 });
 
+test('plagiarismMatcher sanitizes domains, deduplicates websites strictly, and parses Gemini JSON', async () => {
+  const {
+    dedupeSourcesByDomain,
+    extractCleanDomain,
+    normalizeDomainKey,
+    parseGeminiPlagiarismJson,
+  } = await import('./plagiarismMatcher');
 
+  assert.equal(extractCleanDomain('https://www.sciencedirect.com/science/article/pii/S0378'), 'sciencedirect.com');
+  assert.equal(extractCleanDomain('https://pmc.ncbi.nlm.nih.gov/articles/PMC12345/'), 'pmc.ncbi.nlm.nih.gov');
+  assert.equal(extractCleanDomain('javascript:alert(1)'), '');
+  assert.equal(extractCleanDomain('http://localhost:3000/test'), '');
+  assert.equal(extractCleanDomain('https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc'), '');
+  assert.equal(normalizeDomainKey('www.MDPI.com'), 'mdpi.com');
 
+  const deduped = dedupeSourcesByDomain(
+    [
+      { matchedDomain: 'https://www.mdpi.com/2073-4441/15/1/1', sourceType: 'Publication', similarityPercent: 2, matchedPhrases: ['adaptive root-zone scheduling significantly reduces'] },
+      { matchedDomain: 'mdpi.com', sourceType: 'Publication', similarityPercent: 1, matchedPhrases: ['duplicate site should be dropped'] },
+      { matchedDomain: 'springeropen.com', sourceType: 'Publication', similarityPercent: 1, matchedPhrases: ['already existing site should be dropped'] },
+      { matchedDomain: 'ieeexplore.ieee.org', sourceType: 'Publication', similarityPercent: 2, matchedPhrases: ['sub-gigahertz wireless telemetry and solar-harvesting microcontrollers'] },
+      { matchedDomain: 'fao.org', sourceType: 'Internet Data', similarityPercent: 1, matchedPhrases: ['global freshwater withdrawals in arid basins'] },
+    ],
+    ['www.springeropen.com'],
+    10
+  );
+
+  assert.equal(deduped.length, 3);
+  assert.deepEqual(
+    deduped.map((d) => d.matchedDomain),
+    ['mdpi.com', 'ieeexplore.ieee.org', 'fao.org']
+  );
+
+  const fenced = 'Here is the result:\n```json\n{"sources":[{"domain":"nature.com"}]}\n```';
+  const parsed = parseGeminiPlagiarismJson<{ sources: Array<{ domain: string }> }>(fenced);
+  assert.equal(parsed?.sources?.[0]?.domain, 'nature.com');
+});
+
+test('plagiarismMatcher applies real plagiarism highlights with exact badge numbers, trailing-space rule, and heading/reference exclusion', async () => {
+  const {
+    applyRealPlagiarismHighlightsToPages,
+    extractEligibleParagraphsFromPages,
+  } = await import('./plagiarismMatcher');
+
+  const pages = [
+    {
+      id: 'p1',
+      html: [
+        '<h2 class="doc-h1"><strong>Adaptive Soil Moisture Telemetry and Predictive Irrigation Scheduling</strong></h2>',
+        '<p class="doc-p">Freshwater scarcity across semi-arid agricultural corridors requires closed-loop irrigation scheduling to reduce groundwater depletion across wheat plots.</p>',
+        '<p class="doc-p">Recent advances in sub-gigahertz wireless telemetry and solar-harvesting microcontrollers allow multipoint dielectric profiling across sandy clay loam beds.</p>',
+        '<h3 class="doc-h2"><strong>References</strong></h3>',
+        '<p class="doc-p">[1] Allen, R. G. (2021). Adaptive Soil Moisture Telemetry and closed-loop irrigation scheduling in semi-arid basins.</p>',
+      ].join('\n'),
+    },
+  ];
+
+  const eligible = extractEligibleParagraphsFromPages(pages);
+  assert.equal(eligible.length, 2);
+  assert.equal(eligible.some((p) => p.text.includes('Allen, R. G.')), false);
+
+  const { pages: highlighted, appliedCount, matchedLocationsBySource } =
+    applyRealPlagiarismHighlightsToPages(
+      pages,
+      [
+        // Attempting to match heading text must NOT highlight the heading
+        { phrase: 'Adaptive Soil Moisture Telemetry and Predictive Irrigation', sourceRank: 1 },
+        // Real body matches
+        { phrase: 'closed-loop irrigation scheduling to reduce groundwater depletion', sourceRank: 5 },
+        { phrase: 'sub-gigahertz wireless telemetry and solar-harvesting microcontrollers', sourceRank: 8 },
+        // Attempting to match reference entry must NOT highlight references
+        { phrase: 'Allen, R. G. (2021). Adaptive Soil Moisture Telemetry', sourceRank: 9 },
+      ],
+      10,
+      false
+    );
+
+  assert.equal(appliedCount, 2);
+  assert.equal(matchedLocationsBySource.get(5), 'Page 3');
+  assert.equal(matchedLocationsBySource.get(8), 'Page 3');
+
+  const html = highlighted[0].html;
+  // Heading and References must remain completely unhighlighted
+  const h2Part = html.match(/<h2[\s\S]*?<\/h2>/i)?.[0] || '';
+  assert.equal(h2Part.includes('data-highlight-span'), false);
+  const afterRef = html.split(/References<\/strong><\/h3>/i)[1] || '';
+  assert.equal(afterRef.includes('data-highlight-span'), false);
+
+  // Rank 5 -> pink (index 4 % 4 = 0), Rank 8 -> blue (index 7 % 4 = 3)
+  assert.ok(html.includes('class="highlight-pink"'));
+  assert.ok(html.includes('data-source-index="5">5</sup>closed-loop irrigation scheduling to reduce groundwater depletion </span>'));
+  assert.ok(html.includes('class="highlight-blue"'));
+  assert.ok(html.includes('data-source-index="8">8</sup>sub-gigahertz wireless telemetry and solar-harvesting microcontrollers </span>'));
+});
+
+test('plagiarismMatcher reconstructs OpenAlex abstracts and ranks real overlapping web sources without duplicates', async () => {
+  const {
+    extractTopicKeywords,
+    rankAndMatchRealSources,
+    reconstructOpenAlexAbstract,
+  } = await import('./plagiarismMatcher');
+
+  const abstract = reconstructOpenAlexAbstract({
+    Adaptive: [0],
+    soil: [1],
+    moisture: [2],
+    telemetry: [3],
+    reduces: [4],
+    groundwater: [5],
+    extraction: [6],
+    in: [7],
+    wheat: [8],
+    plots: [9],
+  });
+  assert.equal(abstract, 'Adaptive soil moisture telemetry reduces groundwater extraction in wheat plots');
+
+  const keywords = extractTopicKeywords(
+    'Adaptive Soil Moisture Telemetry and Predictive Irrigation Scheduling',
+    ['Capacitive soil moisture telemetry reduces groundwater extraction across semi-arid wheat plots.'],
+    6
+  );
+  assert.ok(keywords.includes('moisture'));
+  assert.ok(keywords.includes('irrigation'));
+
+  const paragraphs = [
+    'Experimental validation confirmed that adaptive soil moisture telemetry reduces groundwater extraction in wheat plots across semi-arid basins.',
+    'Low-power LoRaWAN wireless telemetry networks continuously monitor volumetric dielectric soil moisture profiles across sandy clay loam fields.',
+  ];
+
+  const ranked = rankAndMatchRealSources(
+    [
+      {
+        domain: 'mdpi.com',
+        url: 'https://www.mdpi.com/2073-4441/15/1/100',
+        title: 'Adaptive soil moisture telemetry reduces groundwater extraction',
+        abstractText: abstract,
+      },
+      {
+        domain: 'www.mdpi.com',
+        url: 'https://www.mdpi.com/duplicate',
+        title: 'Duplicate domain must be ignored',
+        abstractText: 'Duplicate entry',
+      },
+      {
+        domain: 'ieeexplore.ieee.org',
+        url: 'https://ieeexplore.ieee.org/document/99999',
+        title: 'Low-power LoRaWAN wireless telemetry networks for soil moisture',
+        abstractText: 'Wireless telemetry networks continuously monitor volumetric dielectric soil moisture profiles in loam fields.',
+      },
+      {
+        domain: 'existing-site.org',
+        url: 'https://existing-site.org/paper',
+        title: 'Already listed site must be excluded',
+        abstractText: abstract,
+      },
+    ],
+    paragraphs,
+    ['existing-site.org'],
+    10
+  );
+
+  assert.equal(ranked.length, 2);
+  const mdpi = ranked.find((r) => r.matchedDomain === 'mdpi.com');
+  const ieee = ranked.find((r) => r.matchedDomain === 'ieeexplore.ieee.org');
+  assert.ok(mdpi);
+  assert.ok(ieee);
+  assert.ok(mdpi.matchedPhrases.length >= 1);
+  assert.ok(ieee.matchedPhrases.length >= 1);
+  assert.ok(mdpi.matchedPhrases[0].toLowerCase().includes('moisture telemetry'));
+  assert.ok(ieee.matchedPhrases[0].toLowerCase().includes('lorawan'));
+});
+
+test('aiReportEngine computes exact AI/Human pie geometry, [Pages, Sentences, Words], filenames, and excludes References from cyan AI highlights', async () => {
+  const {
+    autoDetectAiHighlightsOnPages,
+    blocksToAiDocPages,
+    buildAiPdfFileName,
+    clearAiHighlightsInHtml,
+    computeAiPercentageFromPages,
+    computeAiPieGeometry,
+    countAiPagesSentencesWords,
+    formatAiPiePercent,
+  } = await import('./aiReportEngine');
+
+  // Pie geometry & formatting
+  const pie = computeAiPieGeometry(18);
+  assert.equal(pie.aiPercent, 18);
+  assert.equal(pie.humanPercent, 82);
+  assert.ok(Math.abs(pie.aiAngleDeg - 64.8) < 0.01);
+  assert.ok(Math.abs(pie.humanAngleDeg - 295.2) < 0.01);
+  assert.equal(formatAiPiePercent(18), '18.0');
+  assert.equal(formatAiPiePercent(82), '82.0');
+
+  // PDF filename helper
+  assert.equal(buildAiPdfFileName('Muskan Shrestha'), 'db_ai_report_Muskan_Shrestha.pdf');
+  assert.equal(buildAiPdfFileName(''), 'db_ai_report_Author.pdf');
+
+  // Blocks -> dense sentence-per-line DrillBit AI pages
+  const blocks: DocBlock[] = [
+    {
+      id: 'b1',
+      type: 'paragraph',
+      segments: [
+        {
+          id: 's1',
+          text: 'Introduction: On the Earth surface soil is one of the vital natural resources for ecological balance and sustainability. Further, soil can regulate ecological processes and determine microbial activity across diverse agricultural basins.',
+        },
+      ],
+    },
+    {
+      id: 'b2',
+      type: 'paragraph',
+      segments: [
+        {
+          id: 's2',
+          text: 'Conclusion: This study exhibits the correlation between different land uses and soil quality. The results of this study provide important insights for appropriate land management and environmental protection.',
+        },
+      ],
+    },
+    {
+      id: 'b3',
+      type: 'paragraph',
+      segments: [
+        {
+          id: 's3',
+          text: 'Reference: Abebe, T., & Bekele, G. (2021). Soil quality indicators under varying land-use systems. Soil Systems, 5(4), 72.',
+        },
+      ],
+    },
+  ];
+
+  const aiPages = blocksToAiDocPages(blocks);
+  assert.equal(aiPages.length, 1);
+
+  const counts = countAiPagesSentencesWords(aiPages);
+  // Page 1 Summary + 1 Body page = 2 total pages (NO Matched Sources page)
+  assert.equal(counts.totalPages, 2);
+  assert.ok(counts.totalSentences >= 4);
+  assert.ok(counts.totalWords >= 50);
+
+  // Auto-detect AI highlights calibrated to 50% must highlight body lines and NEVER highlight References
+  const detected = autoDetectAiHighlightsOnPages(aiPages, 50);
+  assert.ok(detected.highlightedSentences >= 2);
+  assert.ok(detected.pages[0].html.includes('class="highlight-ai"'));
+  assert.ok(detected.pages[0].html.includes('data-ai-highlight="true"'));
+  assert.equal(detected.pages[0].html.includes('source-sup'), false);
+
+  const refPart = detected.pages[0].html.split(/Reference:/i)[1] || '';
+  assert.equal(refPart.includes('data-ai-highlight'), false);
+
+  // Percentage calculation from highlighted spans returns positive AI %
+  const computedPct = computeAiPercentageFromPages(detected.pages);
+  assert.ok(computedPct > 20 && computedPct <= 100);
+
+  // Clear highlights removes all cyan spans while keeping text intact
+  const cleared = clearAiHighlightsInHtml(detected.pages[0].html);
+  assert.equal(cleared.includes('data-ai-highlight'), false);
+  assert.ok(cleared.includes('ecological balance and sustainability'));
+});
+
+test('combinedReportSync keeps Plagiarism and AI Submission ID, Date, and metadata identical and builds 2 separate PDF filenames', async () => {
+  const {
+    applySharedMetadataPatch,
+    buildCombinedPdfFileNames,
+    createInitialCombinedState,
+    refreshSharedSubmissionDate,
+    regenerateSharedSubmissionId,
+  } = await import('./combinedReportSync');
+
+  const fixedDate = new Date(2026, 4, 11, 13, 23, 28);
+  const initial = createInitialCombinedState(() => 0.5, fixedDate);
+
+  // Initial state shares exact same Submission ID, Date, Author, Title, Submitted By, Document type, Language
+  assert.equal(initial.plagiarism.metadata.submissionId, initial.ai.metadata.submissionId);
+  assert.equal(initial.plagiarism.metadata.submissionDate, '2026-05-11 13:23:28');
+  assert.equal(initial.ai.metadata.submissionDate, '2026-05-11 13:23:28');
+  assert.equal(initial.plagiarism.metadata.authorName, initial.ai.metadata.authorName);
+  assert.equal(initial.plagiarism.metadata.title, initial.ai.metadata.title);
+  assert.equal(initial.plagiarism.databaseSettings.language, initial.ai.metadata.language);
+
+  // Editing shared metadata updates BOTH reports atomically
+  const patched = applySharedMetadataPatch(initial, {
+    authorName: 'Muskan Shrestha',
+    submissionId: '5628042',
+    language: 'English (UK)',
+  });
+  assert.equal(patched.plagiarism.metadata.authorName, 'Muskan Shrestha');
+  assert.equal(patched.ai.metadata.authorName, 'Muskan Shrestha');
+  assert.equal(patched.plagiarism.metadata.submissionId, '5628042');
+  assert.equal(patched.ai.metadata.submissionId, '5628042');
+  assert.equal(patched.plagiarism.databaseSettings.language, 'English (UK)');
+  assert.equal(patched.ai.metadata.language, 'English (UK)');
+
+  // Regenerating ID & refreshing Date updates BOTH reports identically
+  const newIdState = regenerateSharedSubmissionId(patched, () => 0.123456);
+  assert.equal(newIdState.plagiarism.metadata.submissionId, newIdState.ai.metadata.submissionId);
+  assert.notEqual(newIdState.plagiarism.metadata.submissionId, '5628042');
+
+  const laterDate = new Date(2026, 11, 15, 9, 30, 45);
+  const newDateState = refreshSharedSubmissionDate(newIdState, laterDate);
+  assert.equal(newDateState.plagiarism.metadata.submissionDate, '2026-12-15 09:30:45');
+  assert.equal(newDateState.ai.metadata.submissionDate, '2026-12-15 09:30:45');
+
+  // 2 separate official PDF filenames
+  const files = buildCombinedPdfFileNames('Muskan Shrestha');
+  assert.equal(files.plagiarismFileName, 'db_report_Muskan_Shrestha.pdf');
+  assert.equal(files.aiFileName, 'db_ai_report_Muskan_Shrestha.pdf');
+});
+
+test('highlightScaler increases and decreases Plagiarism and AI highlighted words proportionally with percentage changes while excluding headings and References', async () => {
+  const {
+    countAiHighlightedWords,
+    countPlagiarismHighlightedWords,
+    scaleAiHighlightsToPercent,
+    scalePlagiarismHighlightsToPercent,
+  } = await import('./highlightScaler');
+  const { createInitialCombinedState } = await import('./combinedReportSync');
+
+  const initial = createInitialCombinedState();
+  const plagPages = initial.plagiarism.docPages;
+  const aiPages = initial.ai.docPages;
+  const sources = initial.plagiarism.matchedSources;
+
+  // 1. Plagiarism scaling: 0% -> 5% -> 25% -> 60% -> 10% -> 0%
+  const p0 = scalePlagiarismHighlightsToPercent(plagPages, 0, sources);
+  const p5 = scalePlagiarismHighlightsToPercent(plagPages, 5, sources);
+  const p25 = scalePlagiarismHighlightsToPercent(plagPages, 25, sources);
+  const p60 = scalePlagiarismHighlightsToPercent(plagPages, 60, sources);
+  const p10Down = scalePlagiarismHighlightsToPercent(p60.pages, 10, sources);
+  const p0Down = scalePlagiarismHighlightsToPercent(p10Down.pages, 0, sources);
+
+  assert.equal(countPlagiarismHighlightedWords(p0.pages), 0);
+  assert.ok(p5.highlightedWords > 0);
+  assert.ok(p25.highlightedWords > p5.highlightedWords);
+  assert.ok(p60.highlightedWords > p25.highlightedWords);
+  assert.ok(p10Down.highlightedWords < p60.highlightedWords);
+  assert.ok(p10Down.highlightedWords > p5.highlightedWords);
+  assert.equal(countPlagiarismHighlightedWords(p0Down.pages), 0);
+
+  // Even at 60% similarity, headings and References must NEVER be highlighted
+  const p60Joined = p60.pages.map((p) => p.html).join('\n');
+  assert.equal(/<(h[1-6])\b[^>]*>(?:(?!<\/\1>)[\s\S])*?data-highlight-span="true"/i.test(p60Joined), false);
+  const plagRefPart = p60Joined.split(/References/i)[1] || '';
+  assert.equal(plagRefPart.includes('data-highlight-span="true"'), false);
+
+  // 2. AI scaling: 0% -> 10% -> 40% -> 80% -> 15% -> 0%
+  const a0 = scaleAiHighlightsToPercent(aiPages, 0);
+  const a10 = scaleAiHighlightsToPercent(aiPages, 10);
+  const a40 = scaleAiHighlightsToPercent(aiPages, 40);
+  const a80 = scaleAiHighlightsToPercent(aiPages, 80);
+  const a15Down = scaleAiHighlightsToPercent(a80.pages, 15);
+  const a0Down = scaleAiHighlightsToPercent(a15Down.pages, 0);
+
+  assert.equal(countAiHighlightedWords(a0.pages), 0);
+  assert.ok(a10.highlightedWords > 0);
+  assert.ok(a40.highlightedWords > a10.highlightedWords);
+  assert.ok(a80.highlightedWords > a40.highlightedWords);
+  assert.ok(a15Down.highlightedWords < a80.highlightedWords);
+  assert.ok(a15Down.highlightedWords > a10.highlightedWords);
+  assert.equal(countAiHighlightedWords(a0Down.pages), 0);
+
+  // Even at 80% AI, References must NEVER be highlighted and NO red source badges appear
+  const a80Joined = a80.pages.map((p) => p.html).join('\n');
+  assert.equal(a80Joined.includes('source-sup'), false);
+  const aiRefPart = a80Joined.split(/References/i)[1] || '';
+  assert.equal(aiRefPart.includes('data-ai-highlight="true"'), false);
+});

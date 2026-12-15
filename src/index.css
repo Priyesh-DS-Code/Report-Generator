@@ -394,6 +394,57 @@
   -webkit-box-decoration-break: clone;
 }
 
+/* Official DrillBit AI flat ice-cyan inline highlight (no source badge, crisp box edges) */
+.highlight-ai {
+  background-color: #ccf0fc;
+  padding: 0.5px 0;
+  border-radius: 0;
+  cursor: text;
+  position: relative;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* Official DrillBit AI Page 2+ Document Body frame & dense sentence-per-line typography */
+.report-page-frame-ai-body {
+  flex: 1;
+  border: 1.5px solid #6e6e6e;
+  padding: 11mm 12.5mm;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  box-sizing: border-box;
+}
+
+.drillbit-ai-body {
+  font-family: "Times New Roman", Times, Georgia, serif;
+  font-size: 11pt;
+  line-height: 1.32;
+  color: #111111;
+}
+
+.drillbit-ai-body .ai-doc-line,
+.drillbit-ai-body p,
+.drillbit-ai-body div {
+  margin-top: 0;
+  margin-bottom: 1.5px;
+  color: #111111;
+}
+
+.drillbit-ai-body .ai-doc-line-gap {
+  margin-top: 10px;
+}
+
+.drillbit-ai-disclaimer-line {
+  font-family: "Times New Roman", Times, Georgia, serif !important;
+  font-size: 11px !important;
+  line-height: 1.55;
+  letter-spacing: -0.005em;
+  color: #627077 !important;
+  font-weight: 400 !important;
+}
+
 /* Official DrillBit tiny solid crimson superscript source badge sitting at the top-left of matched text
    Zero-width anchor keeps the highlight flush on the first character and identical between live DOM and PDF export */
 .source-sup {

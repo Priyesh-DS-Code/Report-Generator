@@ -1,6 +1,6 @@
 import React from 'react';
-import { Plus, Trash2 } from 'lucide-react';
-import type { MatchedSource, MatchedSourceType, ReportMetadata } from '../types/report';
+import { ExternalLink, Globe, Loader2, Plus, Sparkles, Trash2 } from 'lucide-react';
+import type { MatchedSource, ReportMetadata } from '../types/report';
 import { clampPercent, getGradeInfo, getSimilarityColor } from '../utils/reportMath';
 import { getSourceColorMeta } from '../utils/highlightEngine';
 import { DrillBitLogo } from './DrillBitLogo';
@@ -11,9 +11,15 @@ interface Page2SourcesProps {
   overallSimilarity: number;
   sources: MatchedSource[];
   syncSourcesToOverall: boolean;
+  plagiarismScanning: boolean;
+  addingSources: boolean;
+  plagiarismNotice: string | null;
+  plagiarismError: string | null;
   onToggleSyncSources: (sync: boolean) => void;
   onUpdateSource: (id: string, patch: Partial<MatchedSource>) => void;
-  onAddSource: () => void;
+  onAddSources: (count: number) => void;
+  onFillSourcesTo: (targetTotal: number) => void;
+  onScanRealPlagiarism: (targetCount?: number) => void;
   onRemoveSource: (id: string) => void;
 }
 
@@ -28,13 +34,21 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
   overallSimilarity,
   sources,
   syncSourcesToOverall,
+  plagiarismScanning,
+  addingSources,
+  plagiarismNotice,
+  plagiarismError,
   onToggleSyncSources,
   onUpdateSource,
-  onAddSource,
+  onAddSources,
+  onFillSourcesTo,
+  onScanRealPlagiarism,
   onRemoveSource,
 }) => {
   const gradeInfo = getGradeInfo(overallSimilarity);
   const simColor = getSimilarityColor(overallSimilarity);
+  const busy = plagiarismScanning || addingSources;
+  const compactRows = sources.length >= 8;
 
   return (
     <section
@@ -59,8 +73,8 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
                 DrillBit Similarity Report
               </WordEditableText>
 
-              <div className="no-print flex items-center gap-3.5">
-                <label className="inline-flex items-center gap-1.5 text-[11.5px] text-slate-600 cursor-pointer select-none">
+              <div className="no-print flex items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 text-[11.5px] text-slate-600 cursor-pointer select-none whitespace-nowrap">
                   <input
                     type="checkbox"
                     checked={syncSourcesToOverall}
@@ -72,14 +86,103 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
 
                 <button
                   type="button"
-                  onClick={onAddSource}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#1967A3] hover:bg-[#145587] rounded-[3px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  onClick={() => onAddSources(1)}
+                  disabled={busy}
+                  data-testid="add-source-btn"
+                  title="Find and add another unique website related to this report"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#1967A3] hover:bg-[#145587] disabled:opacity-60 rounded-[3px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Source</span>
+                  {addingSources ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="w-3.5 h-3.5" />
+                  )}
+                  <span>{addingSources ? 'Finding Site...' : 'Add Source'}</span>
                 </button>
               </div>
             </div>
+
+            {/* Screen-only Quick Add Sources & Real Web Plagiarism Controls (hidden in Print & PDF) */}
+            <div
+              className="no-print mt-2 px-2.5 py-2 rounded-md bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+              data-testid="sources-toolbar"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 font-semibold text-slate-700 mr-1">
+                  <Globe className="w-3.5 h-3.5 text-[#1967A3]" />
+                  <span>Add Report-Related Sites:</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onAddSources(1)}
+                  disabled={busy}
+                  data-testid="add-1-source-btn"
+                  className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-800 font-semibold cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  +1 Site
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAddSources(3)}
+                  disabled={busy}
+                  data-testid="add-3-sources-btn"
+                  className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-800 font-semibold cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  +3 Sites
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onFillSourcesTo(8)}
+                  disabled={busy || sources.length >= 8}
+                  data-testid="fill-8-sources-btn"
+                  className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-45 text-slate-800 font-semibold cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  Fill to 8
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onFillSourcesTo(10)}
+                  disabled={busy || sources.length >= 10}
+                  data-testid="fill-10-sources-btn"
+                  className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-45 text-slate-800 font-semibold cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  Fill to 10
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onScanRealPlagiarism(Math.max(8, Math.min(10, sources.length >= 9 ? 10 : 8)))}
+                disabled={busy}
+                data-testid="page2-scan-real-plagiarism-btn"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#c81e2b] hover:bg-[#a61823] disabled:opacity-60 text-white font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              >
+                {plagiarismScanning ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>{plagiarismScanning ? 'Scanning Web...' : 'Scan Real Plagiarism'}</span>
+              </button>
+            </div>
+
+            {plagiarismError && (
+              <p
+                role="alert"
+                className="no-print mt-1.5 text-[11px] text-red-700 bg-red-50 border border-red-200 rounded px-2.5 py-1.5"
+              >
+                {plagiarismError}
+              </p>
+            )}
+
+            {!plagiarismError && plagiarismNotice && (
+              <p
+                data-testid="plagiarism-scan-notice"
+                className="no-print mt-1.5 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1"
+              >
+                {plagiarismNotice}
+              </p>
+            )}
           </header>
 
           {/* Official Open Summary Strip (NO cards, NO box borders, NO green pill around Grade A) */}
@@ -156,7 +259,7 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
                 <th className="py-2.5 pl-3 pr-1 text-left w-[138px] drillbit-sans drillbit-page2-th whitespace-nowrap">
                   <WordEditableText className="drillbit-sans whitespace-nowrap">SOURCE TYPE</WordEditableText>
                 </th>
-                <th className="no-print py-2.5 px-1 text-center font-bold w-[28px]">
+                <th className="no-print py-2.5 px-1 text-center font-bold w-[46px]">
                   <span className="sr-only">Actions</span>
                 </th>
               </tr>
@@ -170,12 +273,15 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
                     className="py-8 text-center text-[#555555] text-[12px]"
                     style={{ borderBottom: '1px solid #999999' }}
                   >
-                    No matched sources listed. Click &ldquo;Add Source&rdquo; to insert a matched domain.
+                    No matched sources listed. Click &ldquo;Add Source&rdquo; or &ldquo;Scan Real Plagiarism&rdquo; to add report-related domains.
                   </td>
                 </tr>
               ) : (
                 sources.map((src, index) => {
                   const colorMeta = getSourceColorMeta(index);
+                  const rowPad = compactRows ? 'py-2' : 'py-3';
+                  const domainSize = compactRows ? 'text-[14px]' : 'text-[15px]';
+                  const pctSize = compactRows ? 'text-[15px]' : 'text-[16px]';
                   return (
                     <tr
                       key={src.id}
@@ -183,7 +289,7 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
                       data-testid={`matched-source-row-${index + 1}`}
                     >
                       {/* Square 4-color DrillBit Rank Badge under LOCATION */}
-                      <td className="py-3 pl-1 pr-3 align-middle tabular-nums">
+                      <td className={`${rowPad} pl-1 pr-3 align-middle tabular-nums`}>
                         <span
                           contentEditable={true}
                           suppressContentEditableWarning={true}
@@ -202,8 +308,9 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
 
                       {/* Colored Serif Matched Domain */}
                       <td
-                        className="py-3 px-2 text-[15px] font-normal align-middle break-all"
+                        className={`${rowPad} px-2 ${domainSize} font-normal align-middle break-all`}
                         style={{ color: colorMeta.domainTextHex }}
+                        title={src.sourceTitle || src.matchedDomain}
                       >
                         <InlineEditable
                           value={src.matchedDomain}
@@ -214,7 +321,9 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
                       </td>
 
                       {/* Similarity % numeral */}
-                      <td className="py-3 px-3 text-center text-[16px] font-normal text-[#111111] align-middle tabular-nums">
+                      <td
+                        className={`${rowPad} px-3 text-center ${pctSize} font-normal text-[#111111] align-middle tabular-nums`}
+                      >
                         <InlineEditable
                           type="number"
                           min={0}
@@ -231,7 +340,9 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
                       </td>
 
                       {/* Directly Editable Source Type */}
-                      <td className="py-3 pl-3 pr-1 text-[11.5px] text-[#444444] align-top whitespace-nowrap">
+                      <td
+                        className={`${rowPad} pl-3 pr-1 text-[11.5px] text-[#444444] align-top whitespace-nowrap`}
+                      >
                         <InlineEditable
                           value={src.sourceType}
                           onChange={(v) => onUpdateSource(src.id, { sourceType: v })}
@@ -240,17 +351,31 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
                         />
                       </td>
 
-                      {/* Delete Row (screen only) */}
-                      <td className="no-print py-3 px-1 text-center align-middle">
-                        <button
-                          type="button"
-                          onClick={() => onRemoveSource(src.id)}
-                          aria-label={`Remove source ${index + 1} (${src.matchedDomain})`}
-                          title="Remove source row"
-                          className="p-1 text-slate-400 hover:text-[#C5221F] transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      {/* Open Grounded Link + Delete Row (screen only) */}
+                      <td className={`no-print ${rowPad} px-1 text-center align-middle`}>
+                        <div className="inline-flex items-center gap-0.5">
+                          {src.sourceUrl && /^https?:\/\//i.test(src.sourceUrl) && (
+                            <a
+                              href={src.sourceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`Open source ${index + 1} (${src.matchedDomain})`}
+                              title={src.sourceTitle ? `Open: ${src.sourceTitle}` : `Open ${src.matchedDomain}`}
+                              className="p-1 text-slate-400 hover:text-[#1967A3] transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onRemoveSource(src.id)}
+                            aria-label={`Remove source ${index + 1} (${src.matchedDomain})`}
+                            title="Remove source row"
+                            className="p-1 text-slate-400 hover:text-[#C5221F] transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -261,7 +386,7 @@ export const Page2Sources: React.FC<Page2SourcesProps> = ({
         </div>
 
         {/* Clean empty bottom space inside the official page frame — NO QR Code */}
-        <div className="h-12" aria-hidden="true" />
+        <div className={compactRows ? 'h-5' : 'h-12'} aria-hidden="true" />
       </div>
     </section>
   );

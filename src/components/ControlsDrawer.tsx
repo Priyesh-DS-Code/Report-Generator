@@ -28,6 +28,10 @@ interface ControlsDrawerProps {
   defaultSourceIndex: number;
   uploadLoading: boolean;
   uploadError: string | null;
+  plagiarismScanning: boolean;
+  targetSourceCount: number;
+  plagiarismNotice: string | null;
+  plagiarismError: string | null;
   pdfExporting: boolean;
   pdfProgress: string | null;
   pdfError: string | null;
@@ -37,7 +41,8 @@ interface ControlsDrawerProps {
   onUpdateCharts: (patch: Partial<ChartStats>) => void;
   onChangeToolMode: (mode: HighlightToolMode) => void;
   onChangeDefaultSourceIndex: (index: number) => void;
-  onAutoHighlight: () => void;
+  onChangeTargetSourceCount: (count: number) => void;
+  onScanRealPlagiarism: (targetCount?: number) => void;
   onClearHighlights: () => void;
   onDownloadPdf: () => void;
   onPrint: () => void;
@@ -52,6 +57,10 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
   defaultSourceIndex,
   uploadLoading,
   uploadError,
+  plagiarismScanning,
+  targetSourceCount,
+  plagiarismNotice,
+  plagiarismError,
   pdfExporting,
   pdfProgress,
   pdfError,
@@ -61,7 +70,8 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
   onUpdateCharts,
   onChangeToolMode,
   onChangeDefaultSourceIndex,
-  onAutoHighlight,
+  onChangeTargetSourceCount,
+  onScanRealPlagiarism,
   onClearHighlights,
   onDownloadPdf,
   onPrint,
@@ -386,15 +396,61 @@ export const ControlsDrawer: React.FC<ControlsDrawerProps> = ({
             })}
           </div>
 
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1.5 pt-1">
+            <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-600">
+              <span className="font-semibold text-slate-700">Web Sources Count</span>
+              <div className="inline-flex rounded border border-slate-200 overflow-hidden bg-white">
+                {[6, 8, 10].map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    onClick={() => onChangeTargetSourceCount(cnt)}
+                    aria-label={`Scan ${cnt} web sources`}
+                    className={`px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                      targetSourceCount === cnt
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {cnt}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <button
               type="button"
-              onClick={onAutoHighlight}
-              className="w-full py-1.5 px-2.5 rounded-md border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              onClick={() => onScanRealPlagiarism(targetSourceCount)}
+              disabled={plagiarismScanning}
+              data-testid="drawer-scan-real-plagiarism-btn"
+              className="w-full py-2 px-2.5 rounded-md border border-[#c81e2b] bg-[#c81e2b]/5 hover:bg-[#c81e2b]/10 disabled:opacity-60 text-[#a61823] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
             >
-              <Sparkles className="w-3.5 h-3.5 text-[#1e4e8c]" />
-              <span>Auto-Highlight Sample Matches</span>
+              {plagiarismScanning ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#c81e2b]" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-[#c81e2b]" />
+              )}
+              <span>
+                {plagiarismScanning
+                  ? `Scanning ${targetSourceCount} Real Web Sources...`
+                  : `Scan Real Plagiarism (${targetSourceCount} Sites)`}
+              </span>
             </button>
+
+            {plagiarismError && (
+              <p
+                role="alert"
+                className="text-[10.5px] text-red-700 bg-red-50 border border-red-200 rounded px-2 py-1"
+              >
+                {plagiarismError}
+              </p>
+            )}
+
+            {!plagiarismError && plagiarismNotice && (
+              <p className="text-[10.5px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">
+                {plagiarismNotice}
+              </p>
+            )}
 
             <button
               type="button"

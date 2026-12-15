@@ -48,6 +48,9 @@ export interface MatchedSource {
   matchedDomain: string;
   location: string;
   sourceType: MatchedSourceType;
+  sourceUrl?: string;
+  sourceTitle?: string;
+  matchedExcerpt?: string;
 }
 
 export interface TextSegment {

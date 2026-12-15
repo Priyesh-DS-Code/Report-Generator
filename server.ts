@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import os from 'os';
@@ -5,6 +6,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import type { ReportState } from './src/types/report';
 import { buildServerDrillBitPdf } from './src/utils/serverPdfBuilder';
+import {
+  analyzeRealPlagiarism,
+  PlagiarismApiError,
+  suggestAdditionalReportSources,
+} from './server/plagiarismService';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -259,6 +265,124 @@ async function startServer() {
       state: entry.state,
     });
   });
+
+  // Real web plagiarism scan: finds 8-10+ unique report-related websites via Google Search
+  // grounding and identifies real matching passages in the submitted manuscript body.
+  app.post(
+    '/api/plagiarism/analyze',
+    express.json({ limit: '2mb' }),
+    async (req, res) => {
+      const body = req.body as {
+        title?: unknown;
+        paragraphs?: unknown;
+        targetSourceCount?: unknown;
+        excludeDomains?: unknown;
+      } | null;
+
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ error: 'Invalid analysis request payload.' });
+        return;
+      }
+
+      const title =
+        typeof body.title === 'string' ? body.title.trim().slice(0, 300) : 'Academic Manuscript';
+      const paragraphs = Array.isArray(body.paragraphs)
+        ? body.paragraphs
+            .filter((p): p is string => typeof p === 'string')
+            .map((p) => p.trim().slice(0, 1400))
+            .filter((p) => p.length >= 25)
+            .slice(0, 60)
+        : [];
+      const excludeDomains = Array.isArray(body.excludeDomains)
+        ? body.excludeDomains
+            .filter((d): d is string => typeof d === 'string')
+            .map((d) => d.trim().slice(0, 140))
+            .filter(Boolean)
+            .slice(0, 60)
+        : [];
+      const rawTarget = Number(body.targetSourceCount);
+      const targetSourceCount = Number.isFinite(rawTarget)
+        ? Math.max(1, Math.min(12, Math.round(rawTarget)))
+        : 8;
+
+      if (!title && paragraphs.length === 0) {
+        res.status(400).json({ error: 'Provide a report title or body text to scan.' });
+        return;
+      }
+
+      try {
+        const result = await analyzeRealPlagiarism({
+          title,
+          paragraphs,
+          targetSourceCount,
+          excludeDomains,
+        });
+        res.status(200).json(result);
+      } catch (err) {
+        if (err instanceof PlagiarismApiError) {
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
+        res.status(500).json({ error: 'Failed to run web plagiarism analysis.' });
+      }
+    }
+  );
+
+  // Suggests 1 to 10 brand-new, unique report-related websites (strictly excluding existingDomains)
+  app.post(
+    '/api/plagiarism/suggest-source',
+    express.json({ limit: '2mb' }),
+    async (req, res) => {
+      const body = req.body as {
+        title?: unknown;
+        paragraphs?: unknown;
+        existingDomains?: unknown;
+        count?: unknown;
+      } | null;
+
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ error: 'Invalid source suggestion payload.' });
+        return;
+      }
+
+      const title =
+        typeof body.title === 'string' ? body.title.trim().slice(0, 300) : 'Academic Manuscript';
+      const paragraphs = Array.isArray(body.paragraphs)
+        ? body.paragraphs
+            .filter((p): p is string => typeof p === 'string')
+            .map((p) => p.trim().slice(0, 1400))
+            .filter((p) => p.length >= 25)
+            .slice(0, 45)
+        : [];
+      const existingDomains = Array.isArray(body.existingDomains)
+        ? body.existingDomains
+            .filter((d): d is string => typeof d === 'string')
+            .map((d) => d.trim().slice(0, 140))
+            .filter(Boolean)
+            .slice(0, 60)
+        : [];
+      const rawCount = Number(body.count);
+      const count = Number.isFinite(rawCount)
+        ? Math.max(1, Math.min(10, Math.round(rawCount)))
+        : 1;
+
+      try {
+        const result = await suggestAdditionalReportSources({
+          title,
+          paragraphs,
+          existingDomains,
+          count,
+        });
+        res.status(200).json(result);
+      } catch (err) {
+        if (err instanceof PlagiarismApiError) {
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
+        res.status(500).json({ error: 'Failed to find additional report-related sources.' });
+      }
+    }
+  );
 
   // Scannable QR endpoint: ALWAYS immediately serves a real downloadable PDF named
   // `db_report_<Author_Name>.pdf` — using the cached canvas PDF if available, or generating
