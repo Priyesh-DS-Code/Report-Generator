@@ -64,11 +64,11 @@ export const REPORT_SUITE_OPTIONS: SuiteOptionConfig[] = [
     title: 'Turnitin Plagiarism',
     provider: 'Turnitin',
     category: 'Plagiarism Report',
-    available: false,
+    available: true,
     summary:
-      'Turnitin-format similarity reports featuring overall match overview, numbered source index, inline colored highlights, and PDF export.',
-    highlights: 'Similarity overview · Source index',
-    ctaLabel: 'Coming Soon',
+      'Turnitin Integrity similarity reports with Cover Page, Integrity Overview, Top Sources, left-margin source badges, live editing, and A4 PDF export.',
+    highlights: 'Word & PDF upload · Live editing · A4 PDF',
+    ctaLabel: 'Open Studio',
   },
   {
     id: 'turnitin-ai',
@@ -76,11 +76,11 @@ export const REPORT_SUITE_OPTIONS: SuiteOptionConfig[] = [
     title: 'Turnitin AI',
     provider: 'Turnitin',
     category: 'AI Detection Report',
-    available: false,
+    available: true,
     summary:
-      'Turnitin AI writing indicator reports with cyan passage highlights, document authenticity scoring, and clean A4 PDF output.',
-    highlights: 'AI writing indicator · Highlighted text',
-    ctaLabel: 'Coming Soon',
+      'Turnitin AI Writing Detection reports with Cover Page, AI Writing Overview, cyan & purple highlights, <20% masking, live editing, and US Letter PDF.',
+    highlights: 'Word & PDF upload · Live editing · Letter PDF',
+    ctaLabel: 'Open Studio',
   },
   {
     id: 'turnitin-plagiarism-ai',
@@ -172,6 +172,8 @@ export const ReportSuiteLauncher: React.FC<ReportSuiteLauncherProps> = ({ onSele
             ? FileCheck2
             : FileSearch;
 
+    const isTurnitinReady = option.available && option.provider === 'Turnitin';
+
     return (
       <div key={option.id} role="listitem">
         <button
@@ -183,7 +185,9 @@ export const ReportSuiteLauncher: React.FC<ReportSuiteLauncherProps> = ({ onSele
           }`}
           className={`group w-full text-left rounded-xl p-5 border transition-all duration-150 flex flex-col justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
             option.available
-              ? 'bg-white border-slate-300 hover:border-[#c81e2b] hover:shadow-md focus-visible:ring-[#c81e2b]'
+              ? isTurnitinReady
+                ? 'bg-white border-slate-300 hover:border-[#1371D4] hover:shadow-md focus-visible:ring-[#1371D4]'
+                : 'bg-white border-slate-300 hover:border-[#c81e2b] hover:shadow-md focus-visible:ring-[#c81e2b]'
               : 'bg-white/85 border-slate-200 hover:border-slate-300 hover:bg-white focus-visible:ring-slate-400'
           }`}
         >
@@ -207,7 +211,11 @@ export const ReportSuiteLauncher: React.FC<ReportSuiteLauncherProps> = ({ onSele
               </div>
               <Icon
                 className={`w-4 h-4 shrink-0 ${
-                  option.available ? 'text-[#c81e2b]' : 'text-slate-400'
+                  option.available
+                    ? isTurnitinReady
+                      ? 'text-[#1371D4]'
+                      : 'text-[#c81e2b]'
+                    : 'text-slate-400'
                 }`}
                 aria-hidden="true"
               />
@@ -226,7 +234,9 @@ export const ReportSuiteLauncher: React.FC<ReportSuiteLauncherProps> = ({ onSele
             <span
               className={`inline-flex items-center gap-1.5 text-[12.5px] font-semibold whitespace-nowrap shrink-0 transition-transform duration-150 ${
                 option.available
-                  ? 'text-[#c81e2b] group-hover:translate-x-0.5'
+                  ? isTurnitinReady
+                    ? 'text-[#1371D4] group-hover:translate-x-0.5'
+                    : 'text-[#c81e2b] group-hover:translate-x-0.5'
                   : 'text-slate-500 group-hover:text-slate-700'
               }`}
             >
@@ -366,9 +376,10 @@ export const ReportSuiteLauncher: React.FC<ReportSuiteLauncherProps> = ({ onSele
             </div>
 
             <p className="mt-3 text-sm leading-relaxed text-slate-600">
-              This Turnitin report generator is reserved for your upcoming build. Right now, all
-              three <strong className="font-semibold text-slate-900">DrillBit</strong> studios
-              (Plagiarism, AI, and Combined Plagiarism &amp; AI) are ready to use.
+              This upcoming Turnitin generator is not yet unlocked. Right now, all three{' '}
+              <strong className="font-semibold text-slate-900">DrillBit</strong> studios and{' '}
+              <strong className="font-semibold text-slate-900">Turnitin Plagiarism</strong> are
+              ready to use.
             </p>
 
             <div className="mt-6 flex items-center justify-end gap-2.5">
@@ -383,11 +394,11 @@ export const ReportSuiteLauncher: React.FC<ReportSuiteLauncherProps> = ({ onSele
                 type="button"
                 onClick={() => {
                   setComingSoonOption(null);
-                  onSelectOption('drillbit-plagiarism');
+                  onSelectOption('turnitin-plagiarism');
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#c81e2b] hover:bg-[#a61823] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1371D4] hover:bg-[#0f5eb3] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
-                <span>Open DrillBit Plagiarism</span>
+                <span>Open Turnitin Plagiarism</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>

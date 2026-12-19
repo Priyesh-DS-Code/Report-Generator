@@ -1,9 +1,17 @@
-import { toPng } from 'html-to-image';
+import { toCanvas } from 'html-to-image';
 import { jsPDF } from 'jspdf';
 import { buildAuthorReportFileName } from './qrReport';
 
 export const A4_WIDTH_MM = 210;
 export const A4_HEIGHT_MM = 297;
+export const LETTER_WIDTH_MM = 215.9;
+export const LETTER_HEIGHT_MM = 279.4;
+
+const JPEG_QUALITY = 0.86;
+
+let cachedCssText: string | null = null;
+let cachedCssSignature = '';
+const sharedImageDataUrlCache = new Map<string, string>();
 
 /**
  * Builds the official DrillBit PDF filename from the Author Name:
@@ -14,7 +22,33 @@ export function buildPdfFileName(authorName: string): string {
 }
 
 /**
- * Computes exact A4 image placement in millimeters without distorting aspect ratio.
+ * Balances crisp typography with rapid multi-page encoding speed.
+ */
+export function chooseAdaptivePdfPixelRatio(pageCount: number): number {
+  if (pageCount <= 6) return 1.5;
+  if (pageCount <= 16) return 1.35;
+  return 1.2;
+}
+
+/**
+ * Returns true only when flushed contentEditable HTML or page numbers differ from React state,
+ * preventing redundant full-report re-renders on click when nothing was edited.
+ */
+export function haveDocPagesChanged(
+  prevPages: ReadonlyArray<{ id: string; html: string }>,
+  nextPages: ReadonlyArray<{ id: string; html: string }>
+): boolean {
+  if (prevPages.length !== nextPages.length) return true;
+  for (let i = 0; i < prevPages.length; i++) {
+    if (prevPages[i].id !== nextPages[i].id || prevPages[i].html !== nextPages[i].html) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Computes exact A4/Letter image placement in millimeters without distorting aspect ratio.
  */
 export function computePdfImagePlacement(
   pixelWidth: number,
@@ -32,7 +66,6 @@ export function computePdfImagePlacement(
   }
 
   if (aspect > targetAspect) {
-    // Taller than A4: fit height cleanly and center horizontally
     const heightMm = pageHeightMm;
     const widthMm = pageHeightMm / aspect;
     return {
@@ -43,7 +76,6 @@ export function computePdfImagePlacement(
     };
   }
 
-  // Wider than A4: fit width cleanly and align to top
   const widthMm = pageWidthMm;
   const heightMm = pageWidthMm * aspect;
   return {
@@ -54,35 +86,61 @@ export function computePdfImagePlacement(
   };
 }
 
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, 0));
+}
+
+function yieldToPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      window.setTimeout(resolve, 0);
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(done);
+    }
+    // Fallback if tab is backgrounded and rAF is throttled
+    window.setTimeout(done, 32);
+  });
+}
+
 /**
- * Syncs live DOM input/select values into HTML attributes so SVG foreignObject serialization
- * captures user-edited chart percentages and source types faithfully.
+ * Syncs live DOM input/select values from `sourceRoot` onto `targetRoot` attributes
+ * so SVG foreignObject serialization captures user-edited inputs without touching live DOM.
  */
-function syncFormAttributesForSerialization(root: HTMLElement): void {
-  const inputs = root.querySelectorAll('input');
-  inputs.forEach((input) => {
-    if (input.type === 'checkbox' || input.type === 'radio') {
-      if (input.checked) {
-        input.setAttribute('checked', 'checked');
+function syncFormAttributesAcrossRoots(sourceRoot: HTMLElement, targetRoot: HTMLElement): void {
+  const srcInputs = sourceRoot.querySelectorAll('input');
+  const dstInputs = targetRoot.querySelectorAll('input');
+  const inputCount = Math.min(srcInputs.length, dstInputs.length);
+  for (let i = 0; i < inputCount; i++) {
+    const src = srcInputs[i];
+    const dst = dstInputs[i];
+    if (src.type === 'checkbox' || src.type === 'radio') {
+      if (src.checked) {
+        dst.setAttribute('checked', 'checked');
       } else {
-        input.removeAttribute('checked');
+        dst.removeAttribute('checked');
       }
     } else {
-      input.setAttribute('value', input.value);
+      dst.setAttribute('value', src.value);
     }
-  });
+  }
 
-  const selects = root.querySelectorAll('select');
-  selects.forEach((select) => {
-    const selectedValue = select.value;
-    Array.from(select.options).forEach((opt) => {
+  const srcSelects = sourceRoot.querySelectorAll('select');
+  const dstSelects = targetRoot.querySelectorAll('select');
+  const selectCount = Math.min(srcSelects.length, dstSelects.length);
+  for (let i = 0; i < selectCount; i++) {
+    const selectedValue = srcSelects[i].value;
+    Array.from(dstSelects[i].options).forEach((opt) => {
       if (opt.value === selectedValue) {
         opt.setAttribute('selected', 'selected');
       } else {
         opt.removeAttribute('selected');
       }
     });
-  });
+  }
 }
 
 function triggerBlobDownload(blob: Blob, fileName: string): void {
@@ -104,16 +162,62 @@ export interface ExportReportPdfOptions {
   onProgress?: (currentPage: number, totalPages: number) => void;
 }
 
-async function waitForSheetAssets(sheet: HTMLElement): Promise<void> {
-  if (typeof document !== 'undefined' && 'fonts' in document && document.fonts?.ready) {
+/**
+ * Collects all active CSSOM rules from `document.styleSheets` ONCE and caches the combined string
+ * across exports whenever the stylesheet count/rule signature is unchanged.
+ */
+function collectDocumentCssText(): string {
+  const sheets = Array.from(document.styleSheets);
+  let ruleCountTotal = 0;
+
+  for (const sheet of sheets) {
     try {
-      await document.fonts.ready;
+      ruleCountTotal += sheet.cssRules?.length ?? 0;
     } catch {
-      // Ignore font readiness errors
+      // Cross-origin stylesheet
     }
   }
 
+  const sig = `${sheets.length}:${ruleCountTotal}`;
+  if (cachedCssText !== null && cachedCssSignature === sig) {
+    return cachedCssText;
+  }
+
+  const chunks: string[] = [];
+  for (const sheet of sheets) {
+    try {
+      const rules = sheet.cssRules;
+      if (!rules) continue;
+      for (let i = 0; i < rules.length; i++) {
+        const rule = rules[i];
+        // Skip print-only overrides (sheet sizing uses screen layout dimensions directly)
+        if (typeof CSSMediaRule !== 'undefined' && rule instanceof CSSMediaRule) {
+          const mediaText = (rule.conditionText || rule.media?.mediaText || '').toLowerCase();
+          if (mediaText === 'print') continue;
+        }
+        // Skip external @import statements that cannot resolve inside standalone SVG XML
+        if (typeof CSSImportRule !== 'undefined' && rule instanceof CSSImportRule) {
+          continue;
+        }
+        chunks.push(rule.cssText);
+      }
+    } catch {
+      // Cross-origin stylesheet (e.g., Google Fonts CDN); fallback fonts apply natively
+    }
+  }
+
+  chunks.push(
+    '.pdf-export-mode .report-sheet { box-shadow: none !important; margin: 0 !important; }'
+  );
+  cachedCssText = chunks.join('\n');
+  cachedCssSignature = sig;
+  return cachedCssText;
+}
+
+async function waitForSheetImages(sheet: HTMLElement): Promise<void> {
   const images = Array.from(sheet.querySelectorAll('img'));
+  if (images.length === 0) return;
+
   await Promise.all(
     images.map(async (img) => {
       if (!img.complete) {
@@ -121,74 +225,204 @@ async function waitForSheetAssets(sheet: HTMLElement): Promise<void> {
           const done = () => resolve();
           img.addEventListener('load', done, { once: true });
           img.addEventListener('error', done, { once: true });
-          window.setTimeout(done, 2500);
+          window.setTimeout(done, 1200);
         });
-      }
-      if (typeof img.decode === 'function') {
-        try {
-          await img.decode();
-        } catch {
-          // Ignore decode errors on already-painted bitmaps
-        }
       }
     })
   );
 }
 
-/**
- * Temporarily prepares a `.report-sheet` for exact 1:1 visual PDF capture:
- * - Forces `.no-print` elements (including SVG drag handles inside `<svg>`) to `display: none`
- *   so native SVG cloning inside `html-to-image` cannot leak interactive handles.
- * - Suppresses browser spellcheck underlines on `contenteditable` fields during capture.
- * - Adds `.pdf-export-mode` directly on the sheet so `<foreignObject>` selectors match.
- * Returns a cleanup callback that restores every modified node identically.
- */
-function prepareSheetForExactCapture(sheet: HTMLElement): () => void {
-  const restoreCallbacks: Array<() => void> = [];
+async function resolveImgSrcToDataUrl(
+  imgEl: HTMLImageElement,
+  cache: Map<string, string>
+): Promise<string | null> {
+  const rawSrc = imgEl.getAttribute('src') || imgEl.src || '';
+  if (!rawSrc || rawSrc.startsWith('data:')) return rawSrc || null;
+  if (cache.has(rawSrc)) return cache.get(rawSrc) || null;
 
+  try {
+    if (imgEl.complete && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+      const c = document.createElement('canvas');
+      c.width = imgEl.naturalWidth;
+      c.height = imgEl.naturalHeight;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(imgEl, 0, 0);
+        const dataUrl = c.toDataURL('image/png');
+        cache.set(rawSrc, dataUrl);
+        return dataUrl;
+      }
+    }
+  } catch {
+    // Tainted canvas or CORS image -> try fetch below
+  }
+
+  try {
+    const resp = await fetch(rawSrc);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read image'));
+      reader.readAsDataURL(blob);
+    });
+    if (dataUrl) {
+      cache.set(rawSrc, dataUrl);
+      return dataUrl;
+    }
+  } catch {
+    // Non-fatal
+  }
+  return null;
+}
+
+function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = JPEG_QUALITY): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) {
+          reject(new Error('Canvas JPEG conversion returned empty blob.'));
+          return;
+        }
+        blob
+          .arrayBuffer()
+          .then((buf) => resolve(new Uint8Array(buf)))
+          .catch(reject);
+      },
+      'image/jpeg',
+      quality
+    );
+  });
+}
+
+interface PreparedSvgSheet {
+  widthPx: number;
+  heightPx: number;
+  img: HTMLImageElement;
+}
+
+async function prepareCloneSvgImage(
+  sheet: HTMLElement,
+  widthPx: number,
+  heightPx: number,
+  cssText: string,
+  imageCache: Map<string, string>
+): Promise<PreparedSvgSheet> {
+  const clone = sheet.cloneNode(true) as HTMLElement;
+  syncFormAttributesAcrossRoots(sheet, clone);
+
+  clone.classList.add('pdf-export-mode');
+  clone.style.boxShadow = 'none';
+  clone.style.margin = '0';
+
+  clone.querySelectorAll('.no-print, .pdf-screen-input').forEach((el) => el.remove());
+  clone.querySelectorAll<HTMLElement>('.pdf-static-value').forEach((el) => {
+    el.style.setProperty('display', 'inline', 'important');
+  });
+  clone.querySelectorAll<HTMLElement>('[contenteditable]').forEach((el) => {
+    el.removeAttribute('contenteditable');
+    el.setAttribute('spellcheck', 'false');
+  });
+
+  // Inline any external/relative <img> sources in parallel so standalone SVG foreignObject paints cleanly
+  const srcImages = Array.from(sheet.querySelectorAll('img'));
+  const dstImages = Array.from(clone.querySelectorAll('img'));
+  const imgCount = Math.min(srcImages.length, dstImages.length);
+  if (imgCount > 0) {
+    await Promise.all(
+      Array.from({ length: imgCount }, async (_, i) => {
+        const dataUrl = await resolveImgSrcToDataUrl(srcImages[i], imageCache);
+        if (dataUrl) {
+          dstImages[i].setAttribute('src', dataUrl);
+        }
+        dstImages[i].removeAttribute('loading');
+        dstImages[i].removeAttribute('decoding');
+      })
+    );
+  }
+
+  const wrapper = document.createElement('div');
+  wrapper.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+  wrapper.className = 'pdf-export-mode';
+  wrapper.style.width = `${widthPx}px`;
+  wrapper.style.height = `${heightPx}px`;
+  wrapper.style.background = '#ffffff';
+  wrapper.style.overflow = 'hidden';
+
+  const styleEl = document.createElement('style');
+  styleEl.textContent = cssText;
+  wrapper.appendChild(styleEl);
+  wrapper.appendChild(clone);
+
+  const serializedXhtml = new XMLSerializer().serializeToString(wrapper);
+  const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${widthPx}" height="${heightPx}" viewBox="0 0 ${widthPx} ${heightPx}"><foreignObject x="0" y="0" width="100%" height="100%">${serializedXhtml}</foreignObject></svg>`;
+  const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image();
+    image.decoding = 'async';
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('SVG foreignObject image decode failed'));
+    image.src = svgDataUrl;
+  });
+
+  return { widthPx, heightPx, img };
+}
+
+function drawPreparedSvgToReusableCanvas(
+  canvas: HTMLCanvasElement,
+  prepared: PreparedSvgSheet,
+  pixelRatio: number
+): Promise<Uint8Array> {
+  const targetW = Math.max(1, Math.round(prepared.widthPx * pixelRatio));
+  const targetH = Math.max(1, Math.round(prepared.heightPx * pixelRatio));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) {
+    throw new Error('Could not initialize 2D canvas context');
+  }
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.scale(pixelRatio, pixelRatio);
+  ctx.drawImage(prepared.img, 0, 0, prepared.widthPx, prepared.heightPx);
+
+  return canvasToJpegBytes(canvas, JPEG_QUALITY);
+}
+
+/**
+ * Fallback exact-capture helper if a page contains custom SVG markup that fails fast serialization.
+ */
+function prepareSheetForFallbackCapture(sheet: HTMLElement): () => void {
+  const restoreCallbacks: Array<() => void> = [];
   sheet.classList.add('pdf-export-mode');
   restoreCallbacks.push(() => sheet.classList.remove('pdf-export-mode'));
 
-  const hiddenElements = sheet.querySelectorAll<Element>('.no-print, .pdf-screen-input');
-  hiddenElements.forEach((el) => {
+  sheet.querySelectorAll<Element>('.no-print, .pdf-screen-input').forEach((el) => {
     if (el instanceof HTMLElement || el instanceof SVGElement) {
       const prevDisplay = el.style.getPropertyValue('display');
       const prevPriority = el.style.getPropertyPriority('display');
       el.style.setProperty('display', 'none', 'important');
       restoreCallbacks.push(() => {
-        if (prevDisplay) {
-          el.style.setProperty('display', prevDisplay, prevPriority);
-        } else {
-          el.style.removeProperty('display');
-        }
+        if (prevDisplay) el.style.setProperty('display', prevDisplay, prevPriority);
+        else el.style.removeProperty('display');
       });
     }
   });
 
-  const staticValueElements = sheet.querySelectorAll<HTMLElement>('.pdf-static-value');
-  staticValueElements.forEach((el) => {
+  sheet.querySelectorAll<HTMLElement>('.pdf-static-value').forEach((el) => {
     const prevDisplay = el.style.getPropertyValue('display');
     const prevPriority = el.style.getPropertyPriority('display');
     el.style.setProperty('display', 'inline', 'important');
     restoreCallbacks.push(() => {
-      if (prevDisplay) {
-        el.style.setProperty('display', prevDisplay, prevPriority);
-      } else {
-        el.style.removeProperty('display');
-      }
-    });
-  });
-
-  const editableElements = sheet.querySelectorAll<HTMLElement>('[contenteditable="true"]');
-  editableElements.forEach((el) => {
-    const prevSpellcheck = el.getAttribute('spellcheck');
-    el.setAttribute('spellcheck', 'false');
-    restoreCallbacks.push(() => {
-      if (prevSpellcheck === null) {
-        el.removeAttribute('spellcheck');
-      } else {
-        el.setAttribute('spellcheck', prevSpellcheck);
-      }
+      if (prevDisplay) el.style.setProperty('display', prevDisplay, prevPriority);
+      else el.style.removeProperty('display');
     });
   });
 
@@ -199,9 +433,45 @@ function prepareSheetForExactCapture(sheet: HTMLElement): () => void {
   };
 }
 
+async function renderSheetFallbackToJpeg(
+  sheet: HTMLElement,
+  widthPx: number,
+  heightPx: number,
+  pixelRatio: number
+): Promise<Uint8Array> {
+  const restore = prepareSheetForFallbackCapture(sheet);
+  try {
+    syncFormAttributesAcrossRoots(sheet, sheet);
+    const canvas = await toCanvas(sheet, {
+      pixelRatio,
+      width: widthPx,
+      height: heightPx,
+      backgroundColor: '#ffffff',
+      skipFonts: true,
+      cacheBust: false,
+      filter: (node) => {
+        if (
+          node instanceof Element &&
+          (node.classList.contains('no-print') || node.classList.contains('pdf-screen-input'))
+        ) {
+          return false;
+        }
+        return true;
+      },
+    });
+    const bytes = await canvasToJpegBytes(canvas, JPEG_QUALITY);
+    canvas.width = 0;
+    canvas.height = 0;
+    return bytes;
+  } finally {
+    restore();
+  }
+}
+
 /**
- * Captures every `.report-sheet` A4 page inside `container` at 2x print resolution
- * and triggers a direct browser `.pdf` file download.
+ * Captures every `.report-sheet` page inside `container` using cached CSSOM SVG capture,
+ * 1-page lookahead SVG decode pipelining, reusable canvas backing, and per-page main-thread yields
+ * so multi-page PDFs export in a couple of seconds without ever freezing the browser UI.
  */
 export async function exportReportSheetsToPdf({
   container,
@@ -213,92 +483,109 @@ export async function exportReportSheetsToPdf({
     throw new Error('No report pages were found to export.');
   }
 
-  // Blur any active inline editor so editing inputs settle into static text
   if (document.activeElement instanceof HTMLElement) {
     document.activeElement.blur();
   }
-
-  // Clear any text selection highlight before capturing pages
   window.getSelection()?.removeAllRanges();
 
-  document.body.classList.add('pdf-export-mode');
+  // Let loading spinner / "Preparing..." paint immediately before heavy work starts
+  await yieldToPaint();
+
+  if (typeof document !== 'undefined' && 'fonts' in document && document.fonts?.ready) {
+    try {
+      await document.fonts.ready;
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  const isTurnitinExport = sheets[0]?.classList.contains('turnitin-sheet') ?? false;
+  const pageFormat = isTurnitinExport ? 'letter' : 'a4';
+  const pageWidthMm = isTurnitinExport ? LETTER_WIDTH_MM : A4_WIDTH_MM;
+  const pageHeightMm = isTurnitinExport ? LETTER_HEIGHT_MM : A4_HEIGHT_MM;
+  const pixelRatio = chooseAdaptivePdfPixelRatio(sheets.length);
+
+  // Collect stylesheet CSS once (cached) & wait for any pending <img> elements once
+  const cssText = collectDocumentCssText();
+  await Promise.all(sheets.map((sheet) => waitForSheetImages(sheet)));
+
+  const dimensions = sheets.map((sheet) => ({
+    widthPx: Math.round(sheet.offsetWidth || sheet.getBoundingClientRect().width),
+    heightPx: Math.round(sheet.offsetHeight || sheet.getBoundingClientRect().height),
+  }));
+
+  // All page images are already JPEG-compressed, so compress: false avoids redundant stream deflate CPU
+  const pdf = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: pageFormat,
+    compress: false,
+  });
+
+  const reusableCanvas = document.createElement('canvas');
+
+  const startPreparedPromise = (index: number): Promise<PreparedSvgSheet> | null => {
+    if (index >= sheets.length) return null;
+    const { widthPx, heightPx } = dimensions[index];
+    return prepareCloneSvgImage(
+      sheets[index],
+      widthPx,
+      heightPx,
+      cssText,
+      sharedImageDataUrlCache
+    );
+  };
 
   try {
-    // Allow layout to apply `.pdf-export-mode` styles before capture
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-    );
-
-    const pdf = new jsPDF({
-      orientation: 'portrait',
-      unit: 'mm',
-      format: 'a4',
-      compress: true,
-    });
+    let nextPreparedPromise = startPreparedPromise(0);
 
     for (let i = 0; i < sheets.length; i++) {
-      const sheet = sheets[i];
-      onProgress?.(i + 1, sheets.length);
+      const { widthPx, heightPx } = dimensions[i];
+      const currentPreparedPromise = nextPreparedPromise;
+      // Pipeline SVG serialization + Image decode for the next page while encoding current page
+      nextPreparedPromise = startPreparedPromise(i + 1);
 
-      const restoreSheet = prepareSheetForExactCapture(sheet);
+      let jpegBytes: Uint8Array;
       try {
-        syncFormAttributesForSerialization(sheet);
-        await waitForSheetAssets(sheet);
+        const prepared = await (currentPreparedPromise ??
+          prepareCloneSvgImage(sheets[i], widthPx, heightPx, cssText, sharedImageDataUrlCache));
+        jpegBytes = await drawPreparedSvgToReusableCanvas(reusableCanvas, prepared, pixelRatio);
+      } catch {
+        jpegBytes = await renderSheetFallbackToJpeg(sheets[i], widthPx, heightPx, pixelRatio);
+      }
 
-        // Wait one frame for inline display changes (static percentages & hidden handles) to settle
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      if (i > 0) {
+        pdf.addPage(pageFormat, 'portrait');
+      }
 
-        const widthPx = Math.round(sheet.offsetWidth || sheet.getBoundingClientRect().width);
-        const heightPx = Math.round(sheet.offsetHeight || sheet.getBoundingClientRect().height);
+      const placement = computePdfImagePlacement(widthPx, heightPx, pageWidthMm, pageHeightMm);
+      pdf.addImage(
+        jpegBytes,
+        'JPEG',
+        placement.x,
+        placement.y,
+        placement.widthMm,
+        placement.heightMm,
+        undefined,
+        'FAST'
+      );
 
-        const dataUrl = await toPng(sheet, {
-          pixelRatio: 2,
-          width: widthPx,
-          height: heightPx,
-          backgroundColor: '#ffffff',
-          skipFonts: true,
-          cacheBust: false,
-          filter: (node) => {
-            if (
-              node instanceof Element &&
-              (node.classList.contains('no-print') ||
-                node.classList.contains('pdf-screen-input'))
-            ) {
-              return false;
-            }
-            return true;
-          },
-        });
-
-        if (i > 0) {
-          pdf.addPage('a4', 'portrait');
-        }
-
-        const placement = computePdfImagePlacement(widthPx, heightPx);
-        pdf.addImage(
-          dataUrl,
-          'PNG',
-          placement.x,
-          placement.y,
-          placement.widthMm,
-          placement.heightMm,
-          undefined,
-          'FAST'
-        );
-      } finally {
-        restoreSheet();
+      onProgress?.(i + 1, sheets.length);
+      if (i < sheets.length - 1) {
+        await yieldToMainThread();
       }
     }
-
-    const pdfBlob = pdf.output('blob');
-    triggerBlobDownload(pdfBlob, fileName);
-
-    return {
-      pageCount: sheets.length,
-      byteSize: pdfBlob.size,
-      pdfBlob,
-    };
   } finally {
-    document.body.classList.remove('pdf-export-mode');
+    reusableCanvas.width = 0;
+    reusableCanvas.height = 0;
   }
+
+  const pdfBlob = pdf.output('blob');
+  triggerBlobDownload(pdfBlob, fileName);
+
+  return {
+    pageCount: sheets.length,
+    byteSize: pdfBlob.size,
+    pdfBlob,
+  };
 }

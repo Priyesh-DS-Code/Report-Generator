@@ -274,14 +274,44 @@ test('paginateBlocks keeps headings attached to the following block (no orphan h
   assert.equal(pages[1][0].type, 'heading');
 });
 
-test('pdfExport helpers build db_report_<Author_Name>.pdf filenames and preserve A4 proportions', async () => {
-  const { buildPdfFileName, computePdfImagePlacement } = await import('./pdfExport');
+test('pdfExport helpers build db_report_<Author_Name>.pdf filenames, adapt pixelRatio, and preserve A4/Letter proportions', async () => {
+  const {
+    buildPdfFileName,
+    chooseAdaptivePdfPixelRatio,
+    computePdfImagePlacement,
+    haveDocPagesChanged,
+    LETTER_WIDTH_MM,
+    LETTER_HEIGHT_MM,
+  } = await import('./pdfExport');
   const { buildAuthorReportFileName, buildQrReportUrl, parseQrRoute } = await import('./qrReport');
 
   assert.equal(buildPdfFileName('Muskan Shrestha'), 'db_report_Muskan_Shrestha.pdf');
   assert.equal(buildAuthorReportFileName('  Muskan   Shrestha  '), 'db_report_Muskan_Shrestha.pdf');
   assert.equal(buildAuthorReportFileName('Dr. R. K. Verma / S. Nair'), 'db_report_Dr_R_K_Verma_S_Nair.pdf');
   assert.equal(buildAuthorReportFileName(''), 'db_report_Author.pdf');
+
+  assert.equal(chooseAdaptivePdfPixelRatio(4), 1.5);
+  assert.equal(chooseAdaptivePdfPixelRatio(12), 1.35);
+  assert.equal(chooseAdaptivePdfPixelRatio(28), 1.2);
+
+  assert.equal(
+    haveDocPagesChanged(
+      [{ id: 'p1', html: '<p>Hello</p>' }],
+      [{ id: 'p1', html: '<p>Hello</p>' }]
+    ),
+    false
+  );
+  assert.equal(
+    haveDocPagesChanged(
+      [{ id: 'p1', html: '<p>Hello</p>' }],
+      [{ id: 'p1', html: '<p>Edited</p>' }]
+    ),
+    true
+  );
+
+  const letterExact = computePdfImagePlacement(816, 1056, LETTER_WIDTH_MM, LETTER_HEIGHT_MM);
+  assert.equal(letterExact.widthMm, 215.9);
+  assert.equal(letterExact.heightMm, 279.4);
 
   const qrUrl = buildQrReportUrl(
     'https://example.com',
@@ -1029,3 +1059,190 @@ test('highlightScaler increases and decreases Plagiarism and AI highlighted word
   const aiRefPart = a80Joined.split(/References/i)[1] || '';
   assert.equal(aiRefPart.includes('data-ai-highlight="true"'), false);
 });
+
+test('turnitinEngine formats Turnitin IDs, timestamps, <1% labels, category totals, and scales highlights monotonically while excluding headings and References', async () => {
+  const {
+    buildTurnitinPdfFileName,
+    clearTurnitinHighlightsInHtml,
+    countTurnitinHighlightedWords,
+    formatTurnitinSourcePercent,
+    formatTurnitinTimestamp,
+    generateTurnitinSubmissionId,
+    parseTurnitinSourcePercentInput,
+    scaleTurnitinHighlightsToPercent,
+    syncTurnitinSourcesToBreakdown,
+  } = await import('./turnitinEngine');
+  const { createInitialTurnitinState } = await import('../data/sampleTurnitinDocument');
+
+  // 1. Authentic trn:oid:::XXXXX:XXXXXXXX format
+  for (let i = 0; i < 15; i++) {
+    assert.match(generateTurnitinSubmissionId(), /^trn:oid:::\d{5}:\d{8}$/);
+  }
+  assert.equal(generateTurnitinSubmissionId(() => 0), 'trn:oid:::10000:10000000');
+
+  // 2. Timestamp format
+  const sampleDate = new Date(2025, 3, 28, 10, 30, 0);
+  const ts = formatTurnitinTimestamp(sampleDate);
+  assert.match(ts, /^Apr 28, 2025, 10:30 AM GMT/);
+
+  // 3. <1% formatting & parsing
+  assert.equal(formatTurnitinSourcePercent(0), '0%');
+  assert.equal(formatTurnitinSourcePercent(0.5), '<1%');
+  assert.equal(formatTurnitinSourcePercent(8), '8%');
+  assert.equal(parseTurnitinSourcePercentInput('<1%'), 0.5);
+  assert.equal(parseTurnitinSourcePercentInput('12%'), 12);
+
+  // 4. Category breakdown calculation
+  const breakdown = syncTurnitinSourcesToBreakdown([
+    { id: '1', rank: 1, category: 'Internet', name: 'pphouse.org', similarityPercent: 8 },
+    { id: '2', rank: 2, category: 'Publication', name: 'Antony et al.', similarityPercent: 2 },
+    { id: '3', rank: 3, category: 'Submitted works', name: 'Oral Roberts University', similarityPercent: 0.5 },
+  ]);
+  assert.equal(breakdown.internetPercent, 8);
+  assert.equal(breakdown.publicationsPercent, 2);
+  assert.equal(breakdown.submittedWorksPercent, 1);
+  assert.equal(breakdown.overallSimilarityPercent, 11);
+
+  assert.equal(buildTurnitinPdfFileName('Rewive Paper.docx', 'trn:oid:::30493:93248577'), 'turnitin_report_Rewive_Paper.pdf');
+
+  // 5. Separate body highlight palette vs Page 3 source pill palette & crisp trailing boundaries
+  const { getTurnitinBodyHighlightMeta, getTurnitinColorMeta } = await import('./turnitinEngine');
+  assert.equal(getTurnitinColorMeta(1).pillHex, '#cb1476');
+  assert.equal(getTurnitinBodyHighlightMeta(1).pillHex, '#c93135');
+  assert.equal(getTurnitinBodyHighlightMeta(1).highlightBgHex, '#f0d4d6');
+  assert.equal(getTurnitinBodyHighlightMeta(2).pillHex, '#2974b5');
+  assert.equal(getTurnitinBodyHighlightMeta(2).highlightBgHex, '#cfe1f2');
+  assert.equal(getTurnitinBodyHighlightMeta(3).pillHex, '#2c8a43');
+  assert.equal(getTurnitinBodyHighlightMeta(3).highlightBgHex, '#cfe6d2');
+  assert.equal(getTurnitinBodyHighlightMeta(4).pillHex, '#96349e');
+  assert.equal(getTurnitinBodyHighlightMeta(4).highlightBgHex, '#ebd7ef');
+
+  // 6. Monotonic scaling across 0% -> 5% -> 25% -> 60% -> 10% -> 0%
+  const initial = createInitialTurnitinState();
+  const basePages = initial.docPages;
+  const sources = initial.sources;
+
+  const t0 = scaleTurnitinHighlightsToPercent(basePages, 0, sources);
+  const t5 = scaleTurnitinHighlightsToPercent(basePages, 5, sources);
+  const t25 = scaleTurnitinHighlightsToPercent(basePages, 25, sources);
+  const t60 = scaleTurnitinHighlightsToPercent(basePages, 60, sources);
+  const t10Down = scaleTurnitinHighlightsToPercent(t60.pages, 10, sources);
+  const t0Down = scaleTurnitinHighlightsToPercent(t10Down.pages, 0, sources);
+
+  assert.equal(countTurnitinHighlightedWords(t0.pages), 0);
+  assert.ok(t5.highlightedWords > 0);
+  assert.ok(t25.highlightedWords > t5.highlightedWords);
+  assert.ok(t60.highlightedWords > t25.highlightedWords);
+  assert.ok(t10Down.highlightedWords < t60.highlightedWords);
+  assert.ok(t10Down.highlightedWords > t5.highlightedWords);
+  assert.equal(countTurnitinHighlightedWords(t0Down.pages), 0);
+
+  // 7. Strict exclusion of headings and References/Bibliography even at 60%, and crisp span edges
+  const joined60 = t60.pages.map((p) => p.html).join('\n');
+  assert.ok(joined60.includes('turnitin-gutter-pill'));
+  assert.equal(/\s<\/span>/.test(joined60), false, 'Turnitin highlight spans must end cleanly on last word without trailing space');
+  assert.equal(/<(h[1-6])\b[^>]*>(?:(?!<\/\1>)[\s\S])*?data-turnitin-hl="true"/i.test(joined60), false);
+
+  const cleared = clearTurnitinHighlightsInHtml(joined60);
+  assert.equal(cleared.includes('data-turnitin-hl'), false);
+  assert.equal(cleared.includes('turnitin-gutter-anchor'), false);
+});
+
+test('turnitinAiEngine scales cyan & purple highlights monotonically, handles <20% masking, excludes headings/References, and preserves sanitizer attributes', async () => {
+  const {
+    buildTurnitinAiPdfFileName,
+    clearTurnitinAiHighlightsInHtml,
+    computeOverallTurnitinAiPercent,
+    countTurnitinAiDocumentMetrics,
+    countTurnitinAiHighlightedWords,
+    isTurnitinAiMaskedBelowTwenty,
+    scaleTurnitinAiHighlightsToPercent,
+  } = await import('./turnitinAiEngine');
+  const { sanitizeDocHtml } = await import('./docPageEditor');
+  const { createInitialTurnitinAiState } = await import('../data/sampleTurnitinAiDocument');
+
+  assert.equal(
+    buildTurnitinAiPdfFileName('Thesis_DNA.pdf', 'trn:oid:::30110:134859187'),
+    'turnitin_ai_report_Thesis_DNA.pdf'
+  );
+  assert.equal(computeOverallTurnitinAiPercent(89, 0), 89);
+  assert.equal(computeOverallTurnitinAiPercent(65, 50), 100);
+
+  // <20% masking helper
+  assert.equal(
+    isTurnitinAiMaskedBelowTwenty({
+      aiOnlyPercent: 12,
+      aiOnlyGroupCount: 0,
+      aiParaphrasedPercent: 3,
+      aiParaphrasedGroupCount: 0,
+      maskBelowTwenty: true,
+    }),
+    true
+  );
+  assert.equal(
+    isTurnitinAiMaskedBelowTwenty({
+      aiOnlyPercent: 12,
+      aiOnlyGroupCount: 0,
+      aiParaphrasedPercent: 8,
+      aiParaphrasedGroupCount: 0,
+      maskBelowTwenty: true,
+    }),
+    false
+  );
+  assert.equal(
+    isTurnitinAiMaskedBelowTwenty({
+      aiOnlyPercent: 12,
+      aiOnlyGroupCount: 0,
+      aiParaphrasedPercent: 0,
+      aiParaphrasedGroupCount: 0,
+      maskBelowTwenty: false,
+    }),
+    false
+  );
+
+  const initial = createInitialTurnitinAiState();
+  const basePages = initial.docPages;
+  const metrics = countTurnitinAiDocumentMetrics(basePages, 2);
+  assert.ok(metrics.totalPages >= 3);
+  assert.ok(metrics.totalWords > 200);
+  assert.ok(metrics.totalCharacters > 1000);
+
+  // Scaling 0% -> 15% (masked vs unmasked) -> 50%+20% -> 89%+0%
+  const zero = scaleTurnitinAiHighlightsToPercent(basePages, 0, 0, true);
+  assert.equal(countTurnitinAiHighlightedWords(zero.pages).totalHighlightedWords, 0);
+
+  const masked15 = scaleTurnitinAiHighlightsToPercent(basePages, 15, 0, true);
+  assert.equal(countTurnitinAiHighlightedWords(masked15.pages).totalHighlightedWords, 0);
+
+  const unmasked15 = scaleTurnitinAiHighlightsToPercent(basePages, 15, 0, false);
+  const unmasked15Counts = countTurnitinAiHighlightedWords(unmasked15.pages);
+  assert.ok(unmasked15Counts.aiOnlyWords > 0);
+  assert.equal(unmasked15Counts.aiParaphrasedWords, 0);
+
+  const mixed = scaleTurnitinAiHighlightsToPercent(basePages, 40, 25, true);
+  const mixedCounts = countTurnitinAiHighlightedWords(mixed.pages);
+  assert.ok(mixedCounts.aiOnlyWords > unmasked15Counts.aiOnlyWords);
+  assert.ok(mixedCounts.aiParaphrasedWords > 0);
+
+  const joinedMixed = mixed.pages.map((p) => p.html).join('\n');
+  assert.ok(joinedMixed.includes('turnitin-ai-cyan'));
+  assert.ok(joinedMixed.includes('turnitin-ai-purple'));
+  // Zero plagiarism badges/stems in Turnitin AI
+  assert.equal(joinedMixed.includes('turnitin-gutter-anchor'), false);
+  assert.equal(joinedMixed.includes('source-sup'), false);
+  // Headings & References strictly excluded
+  assert.equal(/<(h[1-6])\b[^>]*>(?:(?!<\/\1>)[\s\S])*?data-trn-ai-hl/i.test(joinedMixed), false);
+  const refSection = joinedMixed.split(/References/i)[1] || '';
+  assert.equal(refSection.includes('data-trn-ai-hl'), false);
+
+  // Sanitizer keeps data-trn-ai-hl intact
+  const sanitized = sanitizeDocHtml(joinedMixed);
+  assert.ok(sanitized.includes('data-trn-ai-hl="ai-only"'));
+  assert.ok(sanitized.includes('data-trn-ai-hl="ai-paraphrased"'));
+
+  const cleared = clearTurnitinAiHighlightsInHtml(joinedMixed);
+  assert.equal(cleared.includes('data-trn-ai-hl'), false);
+});
+
+
+

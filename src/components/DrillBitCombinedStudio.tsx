@@ -58,7 +58,11 @@ import {
 } from '../utils/highlightScaler';
 import { parseDocxArrayBuffer } from '../utils/docxParser';
 import { parsePdfArrayBuffer } from '../utils/pdfParser';
-import { buildPdfFileName, exportReportSheetsToPdf } from '../utils/pdfExport';
+import {
+  buildPdfFileName,
+  exportReportSheetsToPdf,
+  haveDocPagesChanged,
+} from '../utils/pdfExport';
 import { sanitizeSubmissionId } from '../utils/qrReport';
 import { Page1Summary } from './Page1Summary';
 import { Page2Sources } from './Page2Sources';
@@ -1102,7 +1106,7 @@ export const DrillBitCombinedStudio: React.FC<DrillBitCombinedStudioProps> = ({
 
   const waitForMountAndPaint = async () => {
     await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(resolve, 140)))
+      requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(resolve, 20)))
     );
   };
 
@@ -1116,10 +1120,20 @@ export const DrillBitCombinedStudio: React.FC<DrillBitCombinedStudioProps> = ({
 
       const flushedPlag = plagBodyRef.current?.flushAllPagesToState();
       const flushedAi = aiBodyRef.current?.flushAllPagesToState();
-      if (flushedPlag || flushedAi) {
+      const plagChanged =
+        Boolean(flushedPlag) &&
+        haveDocPagesChanged(combinedRef.current.plagiarism.docPages, flushedPlag!);
+      const aiChanged =
+        Boolean(flushedAi) &&
+        haveDocPagesChanged(combinedRef.current.ai.docPages, flushedAi!);
+
+      if (plagChanged || aiChanged) {
         setCombined((prev) => ({
-          plagiarism: flushedPlag ? { ...prev.plagiarism, docPages: flushedPlag } : prev.plagiarism,
-          ai: flushedAi ? { ...prev.ai, docPages: flushedAi } : prev.ai,
+          plagiarism:
+            plagChanged && flushedPlag
+              ? { ...prev.plagiarism, docPages: flushedPlag }
+              : prev.plagiarism,
+          ai: aiChanged && flushedAi ? { ...prev.ai, docPages: flushedAi } : prev.ai,
         }));
       }
 
@@ -1158,12 +1172,14 @@ export const DrillBitCombinedStudio: React.FC<DrillBitCombinedStudioProps> = ({
                   : `Plag · Pg ${current}/${total}`
               ),
           });
-          await uploadPdfToQrCache(sharedId, plagiarismFileName, plagResult.pdfBlob);
+          void uploadPdfToQrCache(sharedId, plagiarismFileName, plagResult.pdfBlob).catch(
+            () => {}
+          );
         }
 
         if (mode === 'both') {
-          // Brief pause so the browser reliably downloads the 2nd separate PDF file
-          await new Promise<void>((resolve) => window.setTimeout(resolve, 350));
+          // Brief pause so the browser triggers the 2nd separate PDF download cleanly
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 60));
         }
 
         if (mode === 'both' || mode === 'ai') {

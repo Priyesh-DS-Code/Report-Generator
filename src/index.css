@@ -594,3 +594,335 @@
     background-color: transparent !important;
   }
 }
+
+/* ==========================================================================
+   Official Turnitin Plagiarism Report Styles (Exact US Letter: 612pt x 792pt)
+   ========================================================================== */
+
+.report-sheet.turnitin-sheet {
+  width: 612pt;
+  min-height: 792pt;
+  padding: 24pt 36pt 27.5pt 36pt !important;
+  font-family: "Noto Sans", "Segoe UI", Arial, Helvetica, sans-serif !important;
+  color: #191919;
+  justify-content: space-between;
+}
+
+.report-sheet.turnitin-sheet.turnitin-sheet-exact {
+  height: 792pt;
+  overflow: hidden;
+}
+
+.turnitin-sheet *:not(.no-print):not(.no-print *) {
+  font-family: "Noto Sans", "Segoe UI", Arial, Helvetica, sans-serif !important;
+}
+
+.turnitin-submission-body,
+.turnitin-submission-body *:not(.turnitin-gutter-pill):not(.no-print) {
+  font-family: "Times New Roman", Times, Georgia, serif !important;
+}
+
+.turnitin-running-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12pt;
+  height: 16.5pt;
+  font-size: 6pt;
+  line-height: 1;
+  color: #191919;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.turnitin-body-flow {
+  position: relative;
+  padding-left: 0;
+  padding-top: 8px;
+  flex: 1;
+}
+
+.turnitin-doc-editor {
+  min-height: 218mm;
+  outline: none;
+  cursor: text;
+  font-size: 10.5pt;
+  line-height: 1.62;
+  color: #111111;
+}
+
+.turnitin-doc-editor:focus {
+  outline: none;
+}
+
+.turnitin-doc-editor .doc-h1 {
+  font-size: 15pt;
+  line-height: 1.3;
+  font-weight: 700;
+  color: #0f172a;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  margin-top: 2px;
+  margin-bottom: 14px;
+  text-align: left;
+}
+
+.turnitin-doc-editor .doc-h2 {
+  font-size: 11.5pt;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #0f172a;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  margin-top: 14px;
+  margin-bottom: 6px;
+  text-align: left;
+}
+
+.turnitin-doc-editor .doc-h3 {
+  font-size: 10.5pt;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #111111;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  margin-top: 10px;
+  margin-bottom: 4px;
+  text-align: left;
+}
+
+.turnitin-doc-editor .doc-p,
+.turnitin-doc-editor p {
+  margin-bottom: 10px;
+  color: #111111;
+  text-align: justify;
+}
+
+.turnitin-doc-editor div {
+  margin-bottom: 10px;
+  color: #111111;
+}
+
+.turnitin-doc-editor .doc-figure-table {
+  margin: 14px 0;
+}
+
+.turnitin-doc-editor .doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid #4b5563;
+  font-size: 10pt;
+}
+
+.turnitin-doc-editor .doc-tr-head td {
+  font-weight: 700;
+  background-color: #ffffff;
+}
+
+.turnitin-doc-editor .doc-td {
+  border: 1px solid #6b7280;
+  padding: 5px 9px;
+  color: #111111;
+  vertical-align: top;
+}
+
+.turnitin-doc-editor .doc-figure-img {
+  margin: 14px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.turnitin-doc-editor .doc-img {
+  max-width: 100%;
+  max-height: 290px;
+  object-fit: contain;
+  background-color: #ffffff;
+}
+
+.turnitin-doc-editor .doc-caption {
+  font-size: 10pt;
+  font-weight: 400;
+  color: #1f2937;
+  margin-top: 6px;
+  width: 100%;
+  text-align: left;
+}
+
+/* Inline Turnitin Highlight Spans with Top-Left Square Source Tag & End Stem+Dot Pin */
+.turnitin-hl {
+  padding: 0.5px 1px;
+  border-radius: 0;
+  cursor: text;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.turnitin-hl::after {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 1.18em;
+  vertical-align: -0.24em;
+  margin-left: -0.5px;
+  margin-right: -1.5px;
+  background-repeat: no-repeat;
+  background-size: 1px calc(100% - 2px), 3px 3px;
+  background-position: center top, center bottom;
+  pointer-events: none;
+}
+
+.turnitin-gutter-anchor {
+  display: inline-block;
+  position: relative;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  vertical-align: text-top;
+  user-select: none;
+  cursor: pointer;
+  z-index: 3;
+  font-size: 0 !important;
+  line-height: 0 !important;
+  color: transparent !important;
+}
+
+.turnitin-gutter-pill {
+  position: absolute;
+  top: -8px;
+  left: -1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 11px;
+  height: 10px;
+  padding: 0 2.5px;
+  border-radius: 1.5px;
+  font-family: Arial, "Noto Sans", sans-serif !important;
+  font-size: 7.5px !important;
+  font-weight: 700 !important;
+  line-height: 1 !important;
+  letter-spacing: 0;
+  color: #ffffff !important;
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+
+.turnitin-gutter-pill::before {
+  content: attr(data-source-index);
+}
+
+/* 4-Color Body Highlight Cycle matching attached reference */
+.turnitin-hl-c1 {
+  background-color: #f0d4d6;
+}
+.turnitin-hl-c1::after {
+  background-image:
+    linear-gradient(#c93135, #c93135),
+    radial-gradient(circle, #c93135 1.35px, transparent 1.45px);
+}
+.turnitin-pill-c1 {
+  background-color: #c93135;
+}
+
+.turnitin-hl-c2 {
+  background-color: #cfe1f2;
+}
+.turnitin-hl-c2::after {
+  background-image:
+    linear-gradient(#2974b5, #2974b5),
+    radial-gradient(circle, #2974b5 1.35px, transparent 1.45px);
+}
+.turnitin-pill-c2 {
+  background-color: #2974b5;
+}
+
+.turnitin-hl-c3 {
+  background-color: #cfe6d2;
+}
+.turnitin-hl-c3::after {
+  background-image:
+    linear-gradient(#2c8a43, #2c8a43),
+    radial-gradient(circle, #2c8a43 1.35px, transparent 1.45px);
+}
+.turnitin-pill-c3 {
+  background-color: #2c8a43;
+}
+
+.turnitin-hl-c4 {
+  background-color: #ebd7ef;
+}
+.turnitin-hl-c4::after {
+  background-image:
+    linear-gradient(#96349e, #96349e),
+    radial-gradient(circle, #96349e 1.35px, transparent 1.45px);
+}
+.turnitin-pill-c4 {
+  background-color: #96349e;
+}
+
+/* Turnitin AI Writing Submission Typography & Two-Color Highlights */
+.turnitin-ai-doc-editor {
+  font-size: 11pt;
+  line-height: 1.72;
+  color: #111111;
+}
+
+.turnitin-ai-doc-editor .doc-h1 {
+  font-size: 13pt;
+  line-height: 1.4;
+  font-weight: 700;
+  color: #111111;
+  text-transform: uppercase;
+  text-decoration: none;
+  margin-top: 8px;
+  margin-bottom: 14px;
+  text-align: center;
+}
+
+.turnitin-ai-doc-editor .doc-h2 {
+  font-size: 11.5pt;
+  line-height: 1.45;
+  font-weight: 700;
+  color: #111111;
+  text-decoration: none;
+  margin-top: 12px;
+  margin-bottom: 8px;
+  text-align: left;
+}
+
+.turnitin-ai-doc-editor .doc-p,
+.turnitin-ai-doc-editor p {
+  text-indent: 30pt;
+  margin-bottom: 11px;
+  text-align: justify;
+  color: #111111;
+}
+
+.turnitin-ai-hl {
+  padding: 1px 0;
+  border-radius: 0;
+  cursor: text;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.turnitin-ai-cyan {
+  background-color: #c2f0f7;
+}
+
+.turnitin-ai-purple {
+  background-color: #e4d4fc;
+}
+
+@media print {
+  .report-sheet.turnitin-sheet {
+    width: 612pt !important;
+    min-height: 792pt !important;
+    height: 792pt !important;
+    padding: 24pt 36pt 27.5pt 36pt !important;
+  }
+}
+
+

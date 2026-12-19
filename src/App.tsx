@@ -39,7 +39,11 @@ import {
 import { scalePlagiarismHighlightsToPercent } from './utils/highlightScaler';
 import { parseDocxArrayBuffer } from './utils/docxParser';
 import { parsePdfArrayBuffer } from './utils/pdfParser';
-import { buildPdfFileName, exportReportSheetsToPdf } from './utils/pdfExport';
+import {
+  buildPdfFileName,
+  exportReportSheetsToPdf,
+  haveDocPagesChanged,
+} from './utils/pdfExport';
 import { parseQrRoute, sanitizeSubmissionId } from './utils/qrReport';
 import { Page1Summary } from './components/Page1Summary';
 import { Page2Sources } from './components/Page2Sources';
@@ -55,6 +59,8 @@ import {
 } from './components/ReportSuiteLauncher';
 import { DrillBitAiStudio } from './components/DrillBitAiStudio';
 import { DrillBitCombinedStudio } from './components/DrillBitCombinedStudio';
+import { TurnitinPlagiarismStudio } from './components/TurnitinPlagiarismStudio';
+import { TurnitinAiStudio } from './components/TurnitinAiStudio';
 
 function getInitialActiveOption(): ReportSuiteOptionId | null {
   if (typeof window === 'undefined') return null;
@@ -62,6 +68,12 @@ function getInitialActiveOption(): ReportSuiteOptionId | null {
     return 'drillbit-plagiarism';
   }
   const params = new URLSearchParams(window.location.search);
+  if (params.get('tool') === 'turnitin-ai') {
+    return 'turnitin-ai';
+  }
+  if (params.get('tool') === 'turnitin-plagiarism') {
+    return 'turnitin-plagiarism';
+  }
   if (params.get('tool') === 'drillbit-plagiarism-ai') {
     return 'drillbit-plagiarism-ai';
   }
@@ -927,7 +939,9 @@ export default function App() {
       document.activeElement.blur();
     }
     const flushed = getFlushedPages(report.docPages);
-    setReport((prev) => ({ ...prev, docPages: flushed }));
+    if (haveDocPagesChanged(report.docPages, flushed)) {
+      setReport((prev) => ({ ...prev, docPages: flushed }));
+    }
 
     setPdfError(null);
     setPdfExporting(true);
@@ -939,7 +953,9 @@ export default function App() {
         fileName,
         onProgress: (current, total) => setPdfProgress(`Page ${current}/${total}`),
       });
-      await uploadPdfToQrCache(report.metadata.submissionId, fileName, result.pdfBlob);
+      void uploadPdfToQrCache(report.metadata.submissionId, fileName, result.pdfBlob).catch(
+        () => {}
+      );
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Unable to generate PDF. Please try Print instead.';
@@ -984,6 +1000,14 @@ export default function App() {
     }
   };
 
+  if (activeOption === 'turnitin-ai') {
+    return <TurnitinAiStudio onBackToLauncher={() => setActiveOption(null)} />;
+  }
+
+  if (activeOption === 'turnitin-plagiarism') {
+    return <TurnitinPlagiarismStudio onBackToLauncher={() => setActiveOption(null)} />;
+  }
+
   if (activeOption === 'drillbit-plagiarism-ai') {
     return <DrillBitCombinedStudio onBackToLauncher={() => setActiveOption(null)} />;
   }
@@ -999,7 +1023,9 @@ export default function App() {
           if (
             optionId === 'drillbit-plagiarism' ||
             optionId === 'drillbit-ai' ||
-            optionId === 'drillbit-plagiarism-ai'
+            optionId === 'drillbit-plagiarism-ai' ||
+            optionId === 'turnitin-plagiarism' ||
+            optionId === 'turnitin-ai'
           ) {
             setActiveOption(optionId);
             window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });

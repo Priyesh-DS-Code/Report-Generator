@@ -22,7 +22,7 @@ import {
 import { scaleAiHighlightsToPercent } from '../utils/highlightScaler';
 import { parseDocxArrayBuffer } from '../utils/docxParser';
 import { parsePdfArrayBuffer } from '../utils/pdfParser';
-import { exportReportSheetsToPdf } from '../utils/pdfExport';
+import { exportReportSheetsToPdf, haveDocPagesChanged } from '../utils/pdfExport';
 import { AiPage1Summary } from './AiPage1Summary';
 import {
   AiDocumentBodyPages,
@@ -341,7 +341,9 @@ export const DrillBitAiStudio: React.FC<DrillBitAiStudioProps> = ({
       document.activeElement.blur();
     }
     const flushed = getFlushedPages(report.docPages);
-    setReport((prev) => ({ ...prev, docPages: flushed }));
+    if (haveDocPagesChanged(report.docPages, flushed)) {
+      setReport((prev) => ({ ...prev, docPages: flushed }));
+    }
 
     setPdfError(null);
     setPdfExporting(true);

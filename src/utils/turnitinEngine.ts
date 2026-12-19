@@ -1,0 +1,779 @@
+import type { DocPage } from '../types/report';
+import type {
+  TurnitinMatchedSource,
+  TurnitinSourceBreakdown,
+  TurnitinSourceCategory,
+} from '../types/turnitin';
+import { countWordsFromHtml, escapeHtml } from './docPageEditor';
+import {
+  isHeadingLikeParagraph,
+  isReferenceHeadingText,
+  isStandaloneReferenceEntryText,
+} from './highlightEngine';
+import { findPhraseOffsetInText, type PlagiarismMatchPhrase } from './plagiarismMatcher';
+
+export interface TurnitinColorMeta {
+  slot: number; // 1..10
+  highlightClass: string;
+  pillClass: string;
+  pillHex: string;
+  tagBgHex: string;
+  tagTextHex: string;
+  highlightBgHex: string;
+  label: string;
+}
+
+export const TURNITIN_SOURCE_PALETTE: TurnitinColorMeta[] = [
+  {
+    slot: 1,
+    highlightClass: 'turnitin-hl-c1',
+    pillClass: 'turnitin-pill-c1',
+    pillHex: '#cb1476',
+    tagBgHex: '#fedce7',
+    tagTextHex: '#191919',
+    highlightBgHex: '#f6a7bb',
+    label: 'Crimson',
+  },
+  {
+    slot: 2,
+    highlightClass: 'turnitin-hl-c2',
+    pillClass: 'turnitin-pill-c2',
+    pillHex: '#225ec6',
+    tagBgHex: '#d6e5fb',
+    tagTextHex: '#191919',
+    highlightBgHex: '#bfd6f6',
+    label: 'Royal Blue',
+  },
+  {
+    slot: 3,
+    highlightClass: 'turnitin-hl-c3',
+    pillClass: 'turnitin-pill-c3',
+    pillHex: '#007546',
+    tagBgHex: '#c1ecdf',
+    tagTextHex: '#191919',
+    highlightBgHex: '#b3e6d6',
+    label: 'Forest Green',
+  },
+  {
+    slot: 4,
+    highlightClass: 'turnitin-hl-c4',
+    pillClass: 'turnitin-pill-c4',
+    pillHex: '#7533e7',
+    tagBgHex: '#ecdffe',
+    tagTextHex: '#191919',
+    highlightBgHex: '#dcc6fc',
+    label: 'Purple',
+  },
+];
+
+export function getTurnitinColorMeta(sourceRankOneBased: number): TurnitinColorMeta {
+  const zeroIdx = Math.max(0, Math.round(sourceRankOneBased) - 1);
+  return TURNITIN_SOURCE_PALETTE[zeroIdx % TURNITIN_SOURCE_PALETTE.length];
+}
+
+export const TURNITIN_BODY_HIGHLIGHT_PALETTE: TurnitinColorMeta[] = [
+  {
+    slot: 1,
+    highlightClass: 'turnitin-hl-c1',
+    pillClass: 'turnitin-pill-c1',
+    pillHex: '#c93135',
+    tagBgHex: '#f0d4d6',
+    tagTextHex: '#191919',
+    highlightBgHex: '#f0d4d6',
+    label: 'Red',
+  },
+  {
+    slot: 2,
+    highlightClass: 'turnitin-hl-c2',
+    pillClass: 'turnitin-pill-c2',
+    pillHex: '#2974b5',
+    tagBgHex: '#cfe1f2',
+    tagTextHex: '#191919',
+    highlightBgHex: '#cfe1f2',
+    label: 'Blue',
+  },
+  {
+    slot: 3,
+    highlightClass: 'turnitin-hl-c3',
+    pillClass: 'turnitin-pill-c3',
+    pillHex: '#2c8a43',
+    tagBgHex: '#cfe6d2',
+    tagTextHex: '#191919',
+    highlightBgHex: '#cfe6d2',
+    label: 'Green',
+  },
+  {
+    slot: 4,
+    highlightClass: 'turnitin-hl-c4',
+    pillClass: 'turnitin-pill-c4',
+    pillHex: '#96349e',
+    tagBgHex: '#ebd7ef',
+    tagTextHex: '#191919',
+    highlightBgHex: '#ebd7ef',
+    label: 'Purple',
+  },
+];
+
+export function getTurnitinBodyHighlightMeta(sourceRankOneBased: number): TurnitinColorMeta {
+  const zeroIdx = Math.max(0, Math.round(sourceRankOneBased) - 1);
+  return TURNITIN_BODY_HIGHLIGHT_PALETTE[zeroIdx % TURNITIN_BODY_HIGHLIGHT_PALETTE.length];
+}
+
+/**
+ * Generates an authentic Turnitin submission ID in the format `trn:oid:::XXXXX:XXXXXXXX`.
+ */
+export function generateTurnitinSubmissionId(rng: () => number = Math.random): string {
+  const orgNum = Math.floor(10000 + rng() * 90000);
+  const docNum = Math.floor(10000000 + rng() * 90000000);
+  return `trn:oid:::${orgNum}:${docNum}`;
+}
+
+const SHORT_MONTHS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+/**
+ * Formats a Date in exact Turnitin style: `Apr 28, 2025, 10:30 AM GMT+5:30`
+ */
+export function formatTurnitinTimestamp(date: Date = new Date()): string {
+  const month = SHORT_MONTHS[date.getMonth()] ?? 'Jan';
+  const day = date.getDate();
+  const year = date.getFullYear();
+
+  const hours24 = date.getHours();
+  const ampm = hours24 >= 12 ? 'PM' : 'AM';
+  const hours12 = hours24 % 12 || 12;
+  const mins = String(date.getMinutes()).padStart(2, '0');
+
+  const offsetMinsTotal = -date.getTimezoneOffset();
+  const sign = offsetMinsTotal >= 0 ? '+' : '-';
+  const absMins = Math.abs(offsetMinsTotal);
+  const offH = Math.floor(absMins / 60);
+  const offM = String(absMins % 60).padStart(2, '0');
+  const gmtStr = absMins === 0 ? 'GMT' : `GMT${sign}${offH}:${offM}`;
+
+  return `${month} ${day}, ${year}, ${hours12}:${mins} ${ampm} ${gmtStr}`;
+}
+
+export function formatFileSizeLabel(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '114.1 KB';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  return `${(kb / 1024).toFixed(2)} MB`;
+}
+
+export function formatTurnitinSourcePercent(percent: number): string {
+  const safe = Math.max(0, Math.min(100, Number(percent) || 0));
+  if (safe === 0) return '0%';
+  if (safe < 1) return '<1%';
+  return `${Math.round(safe)}%`;
+}
+
+export function parseTurnitinSourcePercentInput(raw: string): number {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return 0;
+  if (trimmed.includes('<')) return 0.5;
+  const numeric = Number(trimmed.replace(/[^0-9.]/g, ''));
+  if (!Number.isFinite(numeric)) return 0;
+  if (numeric > 0 && numeric < 1) return 0.5;
+  return Math.max(0, Math.min(100, Math.round(numeric)));
+}
+
+export function mapSourceTypeToTurnitinCategory(rawType: string): TurnitinSourceCategory {
+  const lower = String(rawType || '').toLowerCase();
+  if (lower.includes('pub') || lower.includes('journal')) return 'Publication';
+  if (lower.includes('submit') || lower.includes('student') || lower.includes('paper')) {
+    return 'Submitted works';
+  }
+  return 'Internet';
+}
+
+/**
+ * Computes Overall Similarity and per-category percentages from Turnitin Top Sources.
+ */
+export function syncTurnitinSourcesToBreakdown(
+  sources: TurnitinMatchedSource[]
+): TurnitinSourceBreakdown {
+  let internetSum = 0;
+  let pubSum = 0;
+  let submittedSum = 0;
+
+  for (const s of sources) {
+    const val = Math.max(0, Number(s.similarityPercent) || 0);
+    const contrib = val > 0 && val < 1 ? 0.5 : val;
+    if (s.category === 'Internet') internetSum += contrib;
+    else if (s.category === 'Publication') pubSum += contrib;
+    else submittedSum += contrib;
+  }
+
+  const clampInt = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
+  const internetPercent = clampInt(internetSum);
+  const publicationsPercent = clampInt(pubSum);
+  const submittedWorksPercent = clampInt(submittedSum);
+  const totalRaw = internetSum + pubSum + submittedSum;
+  const overallSimilarityPercent =
+    totalRaw > 0 ? Math.max(1, Math.min(100, Math.round(totalRaw))) : 0;
+
+  return {
+    overallSimilarityPercent,
+    internetPercent,
+    publicationsPercent,
+    submittedWorksPercent,
+  };
+}
+
+export function buildTurnitinPdfFileName(fileName: string, submissionId: string): string {
+  const base = String(fileName || '')
+    .replace(/\.(docx|pdf)$/i, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  const safeId = String(submissionId || '').replace(/[^a-zA-Z0-9]/g, '').slice(-8);
+  if (base) return `turnitin_report_${base}.pdf`;
+  return `turnitin_report_${safeId || 'submission'}.pdf`;
+}
+
+function stripTurnitinHtmlToPlainSingleLine(html: string): string {
+  return html
+    .replace(/<span[^>]*class="[^"]*turnitin-gutter-anchor[^"]*"[^>]*>[\s\S]*?<\/span>/gi, '')
+    .replace(/<sup[^>]*class="[^"]*source-sup[^"]*"[^>]*>[\s\S]*?<\/sup>/gi, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#39;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Removes all Turnitin highlight spans and left-margin gutter badge anchors from HTML
+ * without altering the underlying prose.
+ */
+export function clearTurnitinHighlightsInHtml(html: string): string {
+  let next = html
+    .replace(
+      /<span[^>]*class="[^"]*turnitin-gutter-anchor[^"]*"[^>]*>(?:<span[^>]*>[\s\S]*?<\/span>|[\s\S])*?<\/span>/gi,
+      ''
+    )
+    .replace(/<sup[^>]*class="[^"]*source-sup[^"]*"[^>]*>[\s\S]*?<\/sup>/gi, '');
+
+  // Unwrap turnitin-hl spans iteratively in case any nested spans exist
+  for (let pass = 0; pass < 3; pass++) {
+    const prev = next;
+    next = next
+      .replace(/<span[^>]*data-turnitin-hl="true"[^>]*>([\s\S]*?)<\/span>/gi, '$1')
+      .replace(/<span[^>]*data-highlight-span="true"[^>]*>([\s\S]*?)<\/span>/gi, '$1');
+    if (next === prev) break;
+  }
+  return next;
+}
+
+/**
+ * Counts words and characters across Turnitin document body pages (excluding gutter badges)
+ * and includes front overview pages (Cover + Overview + Top Sources).
+ */
+export function countTurnitinDocumentMetrics(
+  pages: DocPage[],
+  overviewPageCount = 3
+): {
+  totalPages: number;
+  totalWords: number;
+  totalCharacters: number;
+} {
+  let totalWords = 0;
+  let totalCharacters = 0;
+
+  for (const page of pages) {
+    const cleaned = clearTurnitinHighlightsInHtml(page.html);
+    totalWords += countWordsFromHtml(cleaned);
+    const plain = stripTurnitinHtmlToPlainSingleLine(cleaned);
+    totalCharacters += plain.length;
+  }
+
+  return {
+    totalPages: Math.max(1, pages.length) + Math.max(0, overviewPageCount),
+    totalWords,
+    totalCharacters,
+  };
+}
+
+/**
+ * Counts currently highlighted words inside Turnitin body pages.
+ */
+export function countTurnitinHighlightedWords(pages: DocPage[]): number {
+  let count = 0;
+  for (const page of pages) {
+    const regex = /<span[^>]*data-turnitin-hl="true"[^>]*>([\s\S]*?)<\/span>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(page.html)) !== null) {
+      const innerWithoutGutter = match[1].replace(
+        /<span[^>]*class="[^"]*turnitin-gutter-anchor[^"]*"[^>]*>(?:<span[^>]*>[\s\S]*?<\/span>|[\s\S])*?<\/span>/gi,
+        ''
+      );
+      count += countWordsFromHtml(innerWithoutGutter);
+    }
+  }
+  return count;
+}
+
+export function buildTurnitinHighlightMarkup(
+  text: string,
+  sourceRank: number
+): string {
+  const safeRank = Math.max(1, Math.min(99, Math.round(sourceRank) || 1));
+  const meta = getTurnitinBodyHighlightMeta(safeRank);
+  return `<span class="turnitin-hl ${meta.highlightClass}" data-turnitin-hl="true" data-source-index="${safeRank}" data-highlight-slot="${meta.slot}"><span class="turnitin-gutter-anchor" contenteditable="false" data-source-index="${safeRank}"><span class="turnitin-gutter-pill ${meta.pillClass}" data-source-index="${safeRank}"></span></span>${escapeHtml(text)}</span>`;
+}
+
+function isInnerHtmlAllBold(innerHtml: string): boolean {
+  const withoutStrong = innerHtml
+    .replace(/<(strong|b)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .trim();
+  const hasBoldTag = /<(strong|b)\b/i.test(innerHtml);
+  return hasBoldTag && withoutStrong.length === 0;
+}
+
+function isAuthorBylineOrCenteredParagraph(openTag: string, innerHtml: string): boolean {
+  if (/text-align\s*:\s*center/i.test(openTag)) return true;
+  const withoutItalic = innerHtml
+    .replace(/<(em|i)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .trim();
+  const hasItalicTag = /<(em|i)\b/i.test(innerHtml);
+  return hasItalicTag && withoutItalic.length === 0;
+}
+
+interface WordTokenOffset {
+  start: number;
+  end: number;
+}
+
+function tokenizeNonWhitespaceWords(text: string): WordTokenOffset[] {
+  const tokens: WordTokenOffset[] = [];
+  const regex = /\S+/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    tokens.push({
+      start: match.index,
+      end: match.index + match[0].length,
+    });
+  }
+  return tokens;
+}
+
+interface HighlightCharRange {
+  start: number;
+  end: number;
+  sourceRank: number;
+}
+
+function renderTurnitinParagraphHtml(
+  plainText: string,
+  ranges: HighlightCharRange[]
+): string {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start);
+  const nonOverlapping: HighlightCharRange[] = [];
+  for (const r of sorted) {
+    const prev = nonOverlapping[nonOverlapping.length - 1];
+    if (prev && r.start < prev.end) continue;
+    nonOverlapping.push(r);
+  }
+
+  let cursor = 0;
+  let out = '';
+
+  for (const range of nonOverlapping) {
+    let start = Math.max(cursor, range.start);
+    let end = Math.min(plainText.length, range.end);
+
+    while (start < end && /\s/.test(plainText[start])) start += 1;
+    while (end > start && /\s/.test(plainText[end - 1])) end -= 1;
+    if (end <= start) continue;
+
+    out += escapeHtml(plainText.slice(cursor, start));
+
+    const highlighted = plainText.slice(start, end);
+    out += buildTurnitinHighlightMarkup(highlighted, range.sourceRank);
+    cursor = end;
+  }
+
+  if (cursor < plainText.length) {
+    out += escapeHtml(plainText.slice(cursor));
+  }
+
+  return out;
+}
+
+/**
+ * Applies real plagiarism matches onto Turnitin body pages with left-gutter source badges.
+ * Strictly skips all headings and everything in or after References / Bibliography.
+ */
+export function applyTurnitinHighlightsToPages(
+  pages: DocPage[],
+  matches: PlagiarismMatchPhrase[],
+  totalSources: number,
+  preserveExisting = false
+): {
+  pages: DocPage[];
+  appliedCount: number;
+  matchedLocationsBySource: Map<number, string>;
+} {
+  const safeTotalSources = Math.max(1, totalSources);
+  const matchedLocationsBySource = new Map<number, string>();
+  const usedMatchKeys = new Set<string>();
+  let appliedCount = 0;
+  let inReferencesSection = false;
+
+  const updatedPages = pages.map((page, pageIndex) => {
+    const workingHtml = preserveExisting ? page.html : clearTurnitinHighlightsInHtml(page.html);
+    const reportPageNumber = pageIndex + 4;
+
+    const updatedHtml = workingHtml.replace(
+      /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi,
+      (fullMatch, openTag: string, tagName: string, innerHtml: string, closeTag: string) => {
+        const lowerTag = tagName.toLowerCase();
+        const plainText = stripTurnitinHtmlToPlainSingleLine(innerHtml);
+
+        if (isReferenceHeadingText(plainText)) {
+          inReferencesSection = true;
+          return fullMatch;
+        }
+        if (/^h[1-6]$/.test(lowerTag) || /\bdoc-h[1-6]\b/i.test(openTag)) {
+          return fullMatch;
+        }
+        if (inReferencesSection) return fullMatch;
+        if (lowerTag !== 'p') return fullMatch;
+        if (isHeadingLikeParagraph(plainText, isInnerHtmlAllBold(innerHtml))) return fullMatch;
+        if (isAuthorBylineOrCenteredParagraph(openTag, innerHtml)) return fullMatch;
+        if (isStandaloneReferenceEntryText(plainText)) return fullMatch;
+        if (/<(table|figure|img)\b/i.test(innerHtml)) return fullMatch;
+        if (preserveExisting && /data-turnitin-hl="true"/i.test(innerHtml)) return fullMatch;
+
+        const ranges: HighlightCharRange[] = [];
+        for (const item of matches) {
+          const rank = Math.max(1, Math.min(safeTotalSources, Math.round(item.sourceRank)));
+          const matchKey = `${rank}::${item.phrase.toLowerCase().slice(0, 60)}`;
+          if (usedMatchKeys.has(matchKey)) continue;
+
+          const found = findPhraseOffsetInText(plainText, item.phrase);
+          if (!found) continue;
+
+          const overlaps = ranges.some((r) => found.start < r.end && found.end > r.start);
+          if (overlaps) continue;
+
+          ranges.push({ start: found.start, end: found.end, sourceRank: rank });
+          usedMatchKeys.add(matchKey);
+          appliedCount += 1;
+          if (!matchedLocationsBySource.has(rank)) {
+            matchedLocationsBySource.set(rank, `Page ${reportPageNumber}`);
+          }
+          if (ranges.length >= 2) break;
+        }
+
+        if (ranges.length === 0) return fullMatch;
+        return `${openTag}${renderTurnitinParagraphHtml(plainText, ranges)}${closeTag}`;
+      }
+    );
+
+    return { ...page, html: updatedHtml };
+  });
+
+  return {
+    pages: updatedPages,
+    appliedCount,
+    matchedLocationsBySource,
+  };
+}
+
+function buildWeightedTurnitinRanks(sources: TurnitinMatchedSource[]): number[] {
+  if (sources.length === 0) return [1, 2, 3, 4];
+  const weights = sources.map((s) =>
+    Math.max(1, Math.min(8, Math.round((Number(s.similarityPercent) || 0.5) * 1.2)))
+  );
+  const maxWeight = Math.max(...weights);
+  const schedule: number[] = [];
+
+  for (let round = 0; round < maxWeight; round++) {
+    for (let i = 0; i < sources.length; i++) {
+      if (round < weights[i]) {
+        schedule.push(i + 1);
+      }
+    }
+  }
+  return schedule.length > 0 ? schedule : [1];
+}
+
+interface TurnitinCandidateChunk {
+  pageIndex: number;
+  blockIndex: number;
+  wordTokens: WordTokenOffset[];
+  sourceRank: number;
+}
+
+/**
+ * Proportionally and deterministically scales Turnitin Plagiarism highlighted words
+ * across editable document body pages to match `targetSimilarityPercent` (0..100).
+ *
+ * - 0% removes all highlights cleanly.
+ * - Increasing percentage adds highlighted words monotonically; decreasing removes them.
+ * - Headings, author bylines, tables/figures, and References/Bibliography are strictly excluded.
+ */
+export function scaleTurnitinHighlightsToPercent(
+  pages: DocPage[],
+  targetSimilarityPercent: number,
+  sources: TurnitinMatchedSource[]
+): {
+  pages: DocPage[];
+  highlightedWords: number;
+  totalEligibleWords: number;
+  matchGroupCount: number;
+} {
+  const safePct = Math.max(
+    0,
+    Math.min(100, Number.isFinite(targetSimilarityPercent) ? targetSimilarityPercent : 0)
+  );
+  const cleanedPages = pages.map((page) => ({
+    ...page,
+    html: clearTurnitinHighlightsInHtml(page.html),
+  }));
+
+  interface ParsedPara {
+    pageIndex: number;
+    blockIndex: number;
+    plainText: string;
+    tokens: WordTokenOffset[];
+  }
+
+  const eligibleParas: ParsedPara[] = [];
+  let totalEligibleWords = 0;
+  let inReferencesSection = false;
+
+  cleanedPages.forEach((page, pageIndex) => {
+    const blockRegex = /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi;
+    let match: RegExpExecArray | null;
+    let blockIndex = 0;
+
+    while ((match = blockRegex.exec(page.html)) !== null) {
+      const openTag = match[1];
+      const lowerTag = match[2].toLowerCase();
+      const innerHtml = match[3];
+      const plainText = stripTurnitinHtmlToPlainSingleLine(innerHtml);
+      const currentBlockIdx = blockIndex;
+      blockIndex += 1;
+
+      if (isReferenceHeadingText(plainText)) {
+        inReferencesSection = true;
+        continue;
+      }
+
+      const eligible =
+        !inReferencesSection &&
+        lowerTag === 'p' &&
+        !/\bdoc-h[1-6]\b/i.test(openTag) &&
+        !isHeadingLikeParagraph(plainText, isInnerHtmlAllBold(innerHtml)) &&
+        !isAuthorBylineOrCenteredParagraph(openTag, innerHtml) &&
+        !isStandaloneReferenceEntryText(plainText) &&
+        !/<(table|figure|img)\b/i.test(innerHtml) &&
+        plainText.length >= 25;
+
+      if (!eligible) continue;
+
+      const tokens = tokenizeNonWhitespaceWords(plainText);
+      if (tokens.length < 4) continue;
+
+      totalEligibleWords += tokens.length;
+      eligibleParas.push({
+        pageIndex,
+        blockIndex: currentBlockIdx,
+        plainText,
+        tokens,
+      });
+    }
+  });
+
+  if (safePct <= 0 || totalEligibleWords === 0 || eligibleParas.length === 0) {
+    return {
+      pages: cleanedPages,
+      highlightedWords: 0,
+      totalEligibleWords,
+      matchGroupCount: 0,
+    };
+  }
+
+  const targetWords = Math.min(
+    totalEligibleWords,
+    Math.max(1, Math.round((safePct / 100) * totalEligibleWords))
+  );
+
+  const claimedTokenIndices = eligibleParas.map(() => new Set<number>());
+  const priority1Chunks: TurnitinCandidateChunk[] = [];
+
+  sources.forEach((src, sIdx) => {
+    const excerpt = src.matchedExcerpt?.trim();
+    if (!excerpt || excerpt.length < 16) return;
+    const rank = sIdx + 1;
+
+    for (let pIdx = 0; pIdx < eligibleParas.length; pIdx++) {
+      const para = eligibleParas[pIdx];
+      const found = findPhraseOffsetInText(para.plainText, excerpt);
+      if (!found) continue;
+
+      const matchedTokenIndices: number[] = [];
+      for (let t = 0; t < para.tokens.length; t++) {
+        const tok = para.tokens[t];
+        if (tok.end > found.start && tok.start < found.end) {
+          if (claimedTokenIndices[pIdx].has(t)) {
+            matchedTokenIndices.length = 0;
+            break;
+          }
+          matchedTokenIndices.push(t);
+        }
+      }
+
+      if (matchedTokenIndices.length >= 3) {
+        matchedTokenIndices.forEach((t) => claimedTokenIndices[pIdx].add(t));
+        priority1Chunks.push({
+          pageIndex: para.pageIndex,
+          blockIndex: para.blockIndex,
+          wordTokens: matchedTokenIndices.map((t) => para.tokens[t]),
+          sourceRank: rank,
+        });
+        break;
+      }
+    }
+  });
+
+  const rankSchedule = buildWeightedTurnitinRanks(sources);
+  let scheduleCursor = priority1Chunks.length;
+
+  const perParaChunks: TurnitinCandidateChunk[][] = eligibleParas.map((para, pIdx) => {
+    const claimed = claimedTokenIndices[pIdx];
+    const chunks: TurnitinCandidateChunk[] = [];
+
+    const runs: number[][] = [];
+    let currentRun: number[] = [];
+    for (let t = 0; t < para.tokens.length; t++) {
+      if (!claimed.has(t)) {
+        currentRun.push(t);
+      } else if (currentRun.length > 0) {
+        runs.push(currentRun);
+        currentRun = [];
+      }
+    }
+    if (currentRun.length > 0) runs.push(currentRun);
+
+    for (const run of runs) {
+      let cursor = 0;
+      while (cursor < run.length) {
+        const remaining = run.length - cursor;
+        if (remaining <= 11) {
+          const sliceIndices = run.slice(cursor);
+          chunks.push({
+            pageIndex: para.pageIndex,
+            blockIndex: para.blockIndex,
+            wordTokens: sliceIndices.map((t) => para.tokens[t]),
+            sourceRank: rankSchedule[scheduleCursor % rankSchedule.length],
+          });
+          scheduleCursor += 1;
+          break;
+        }
+
+        let chunkLen = 8;
+        for (let probe = 5; probe <= Math.min(12, remaining - 3); probe++) {
+          const tok = para.tokens[run[cursor + probe - 1]];
+          const wordStr = para.plainText.slice(tok.start, tok.end);
+          if (/[.!?,;]$/.test(wordStr)) {
+            chunkLen = probe;
+            break;
+          }
+        }
+
+        const sliceIndices = run.slice(cursor, cursor + chunkLen);
+        chunks.push({
+          pageIndex: para.pageIndex,
+          blockIndex: para.blockIndex,
+          wordTokens: sliceIndices.map((t) => para.tokens[t]),
+          sourceRank: rankSchedule[scheduleCursor % rankSchedule.length],
+        });
+        scheduleCursor += 1;
+        cursor += chunkLen;
+      }
+    }
+
+    if (chunks.length > 2) {
+      const midIdx = Math.min(chunks.length - 1, 1);
+      const [promoted] = chunks.splice(midIdx, 1);
+      chunks.unshift(promoted);
+    }
+
+    return chunks;
+  });
+
+  const orderedChunks: TurnitinCandidateChunk[] = [...priority1Chunks];
+  const maxDepth = perParaChunks.reduce((m, list) => Math.max(m, list.length), 0);
+  for (let depth = 0; depth < maxDepth; depth++) {
+    for (let pIdx = 0; pIdx < perParaChunks.length; pIdx++) {
+      const chunk = perParaChunks[pIdx][depth];
+      if (chunk) {
+        orderedChunks.push(chunk);
+      }
+    }
+  }
+
+  const rangesByBlockKey = new Map<string, HighlightCharRange[]>();
+  let highlightedWords = 0;
+  let matchGroupCount = 0;
+
+  for (const chunk of orderedChunks) {
+    if (highlightedWords >= targetWords) break;
+    if (chunk.wordTokens.length === 0) continue;
+
+    const remainingNeeded = targetWords - highlightedWords;
+    const takeCount = Math.min(chunk.wordTokens.length, remainingNeeded);
+    if (takeCount <= 0) break;
+
+    const firstTok = chunk.wordTokens[0];
+    const lastTok = chunk.wordTokens[takeCount - 1];
+    const blockKey = `${chunk.pageIndex}:${chunk.blockIndex}`;
+    const list = rangesByBlockKey.get(blockKey) ?? [];
+    list.push({
+      start: firstTok.start,
+      end: lastTok.end,
+      sourceRank: chunk.sourceRank,
+    });
+    rangesByBlockKey.set(blockKey, list);
+    highlightedWords += takeCount;
+    matchGroupCount += 1;
+  }
+
+  const updatedPages: DocPage[] = cleanedPages.map((page, pageIndex) => {
+    let blockIndex = 0;
+    const updatedHtml = page.html.replace(
+      /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi,
+      (fullMatch, openTag: string, _tagName: string, innerHtml: string, closeTag: string) => {
+        const currentBlockIdx = blockIndex;
+        blockIndex += 1;
+        const ranges = rangesByBlockKey.get(`${pageIndex}:${currentBlockIdx}`);
+        if (!ranges || ranges.length === 0) return fullMatch;
+        const plainText = stripTurnitinHtmlToPlainSingleLine(innerHtml);
+        return `${openTag}${renderTurnitinParagraphHtml(plainText, ranges)}${closeTag}`;
+      }
+    );
+    return { ...page, html: updatedHtml };
+  });
+
+  return {
+    pages: updatedPages,
+    highlightedWords,
+    totalEligibleWords,
+    matchGroupCount,
+  };
+}

@@ -133,10 +133,12 @@ export function createBlankDocPage(initialText = ''): DocPage {
  * Counts real words inside an editable HTML page while excluding `.source-sup` badge digits.
  */
 export function countWordsFromHtml(html: string): number {
-  const withoutBadges = html.replace(
-    /<sup[^>]*class="[^"]*source-sup[^"]*"[^>]*>[\s\S]*?<\/sup>/gi,
-    ' '
-  );
+  const withoutBadges = html
+    .replace(/<sup[^>]*class="[^"]*source-sup[^"]*"[^>]*>[\s\S]*?<\/sup>/gi, ' ')
+    .replace(
+      /<span[^>]*class="[^"]*turnitin-gutter-anchor[^"]*"[^>]*>(?:<span[^>]*>[\s\S]*?<\/span>|[\s\S])*?<\/span>/gi,
+      ' '
+    );
   const withoutTags = withoutBadges
     .replace(/<(br|\/p|\/div|\/h[1-6]|\/li|\/td|\/th|\/tr|\/figcaption)\b[^>]*>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
