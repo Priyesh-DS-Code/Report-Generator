@@ -2,11 +2,11 @@ import type { DocBlock, DocPage } from '../types/report';
 import type { TurnitinAiDetectionStats, TurnitinAiHighlightKind } from '../types/turnitinAi';
 import { countWordsFromHtml, escapeHtml, makeDocPageId } from './docPageEditor';
 import {
-  isHeadingLikeParagraph,
-  isReferenceHeadingText,
+  isNonHighlightableParagraph,
+  isReferenceSectionBoundaryText,
   isStandaloneReferenceEntryText,
 } from './highlightEngine';
-import { splitIntoAiSentences } from './aiReportEngine';
+import { scoreSentenceAiLikelihood, splitIntoAiSentences } from './aiReportEngine';
 
 export function clampTurnitinAiPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -150,8 +150,51 @@ function isInnerHtmlAllBold(innerHtml: string): boolean {
   return hasBoldTag && withoutStrong.length === 0;
 }
 
+function isInnerHtmlAllItalic(innerHtml: string): boolean {
+  const withoutItalic = innerHtml
+    .replace(/<(em|i)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .trim();
+  const hasItalicTag = /<(em|i)\b/i.test(innerHtml);
+  return hasItalicTag && withoutItalic.length === 0;
+}
+
 function isCenteredBlock(openTag: string): boolean {
   return /text-align\s*:\s*center/i.test(openTag);
+}
+
+const PARAPHRASE_CUE_PATTERN =
+  /\b(rephrased|consequently|subsequently|utilizing|facilitates|encompasses|underscores|pivotal|nuanced|synergistic|paradigm|holistic|multifaceted|robust|seamless|leveraging|mitigates|augments|elucidates|corroborates|predominantly|conversely|nonetheless|nevertheless|furthermore|moreover|additionally|thereby|thus|hence|notably|substantiates)\b/gi;
+
+function scoreSentenceParaphraseSignal(sentence: string): number {
+  const matches = sentence.match(PARAPHRASE_CUE_PATTERN);
+  return matches ? matches.length * 10 : 0;
+}
+
+function isBlockEligibleForTurnitinAi(
+  openTag: string,
+  lowerTag: string,
+  innerHtml: string,
+  plainText: string,
+  inReferencesSection: boolean
+): boolean {
+  if (inReferencesSection) return false;
+  if (lowerTag !== 'p') return false;
+  if (/\bdoc-h[1-6]\b/i.test(openTag)) return false;
+  if (/<(table|figure|img)\b/i.test(innerHtml)) return false;
+  if (plainText.length < 24) return false;
+  if (
+    isNonHighlightableParagraph(plainText, {
+      isAllBold: isInnerHtmlAllBold(innerHtml),
+      isCentered: isCenteredBlock(openTag),
+      isAllItalic: isInnerHtmlAllItalic(innerHtml),
+    })
+  ) {
+    return false;
+  }
+  if (isStandaloneReferenceEntryText(plainText)) return false;
+  return true;
 }
 
 interface SentenceUnit {
@@ -187,20 +230,6 @@ function splitParagraphIntoSentenceOffsets(plainText: string): SentenceUnit[] {
   }
 
   return units;
-}
-
-function sliceFirstWordsOffset(text: string, maxWords: number): number {
-  if (maxWords <= 0) return 0;
-  const regex = /\S+/g;
-  let count = 0;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
-    count += 1;
-    if (count >= maxWords) {
-      return match.index + match[0].length;
-    }
-  }
-  return text.length;
 }
 
 interface AiHighlightRange {
@@ -305,20 +334,18 @@ export function scaleTurnitinAiHighlightsToPercent(
       const currentBlockIdx = blockIndex;
       blockIndex += 1;
 
-      if (isReferenceHeadingText(plainText)) {
+      if (isReferenceSectionBoundaryText(plainText)) {
         inReferencesSection = true;
         continue;
       }
 
-      const eligible =
-        !inReferencesSection &&
-        lowerTag === 'p' &&
-        !/\bdoc-h[1-6]\b/i.test(openTag) &&
-        !isCenteredBlock(openTag) &&
-        !isHeadingLikeParagraph(plainText, isInnerHtmlAllBold(innerHtml)) &&
-        !isStandaloneReferenceEntryText(plainText) &&
-        !/<(table|figure|img)\b/i.test(innerHtml) &&
-        plainText.length >= 30;
+      const eligible = isBlockEligibleForTurnitinAi(
+        openTag,
+        lowerTag,
+        innerHtml,
+        plainText,
+        inReferencesSection
+      );
 
       if (!eligible) continue;
 
@@ -366,78 +393,95 @@ export function scaleTurnitinAiHighlightsToPercent(
     paraOrder: number;
     sentOrder: number;
     unit: SentenceUnit;
+    text: string;
+    baseScore: number;
+    clusterScore: number;
+    paraphraseSignal: number;
   }
 
-  const allSentences: SentenceCandidate[] = [];
-  eligibleParas.forEach((p, pIdx) => {
-    p.units.forEach((u, sIdx) => {
-      allSentences.push({
+  // Score every sentence using DrillBit AI's exact stylometric likelihood engine
+  const scoredByPara: SentenceCandidate[][] = eligibleParas.map((p, pIdx) =>
+    p.units.map((u, sIdx) => {
+      const text = p.plainText.slice(u.start, u.end).trim();
+      const baseScore = scoreSentenceAiLikelihood(text);
+      return {
         pageIndex: p.pageIndex,
         blockIndex: p.blockIndex,
         paraOrder: pIdx,
         sentOrder: sIdx,
         unit: u,
-      });
-    });
-  });
+        text,
+        baseScore,
+        clusterScore: baseScore,
+        paraphraseSignal: scoreSentenceParaphraseSignal(text),
+      };
+    })
+  );
 
-  // Deterministic interleaved priority order so highlights expand naturally from Page 3 paragraphs onward
+  // Apply DrillBit AI's contiguous sentence neighborhood cluster boost (0.22 * prev + 0.22 * next)
+  const allSentences: SentenceCandidate[] = [];
+  for (const paraList of scoredByPara) {
+    for (let sIdx = 0; sIdx < paraList.length; sIdx++) {
+      const prevScore = paraList[sIdx - 1]?.baseScore ?? 0;
+      const nextScore = paraList[sIdx + 1]?.baseScore ?? 0;
+      const item = paraList[sIdx];
+      item.clusterScore = item.baseScore + prevScore * 0.22 + nextScore * 0.22;
+      allSentences.push(item);
+    }
+  }
+
+  const sortByClusterScore = (a: SentenceCandidate, b: SentenceCandidate) => {
+    if (b.clusterScore !== a.clusterScore) return b.clusterScore - a.clusterScore;
+    if (a.pageIndex !== b.pageIndex) return a.pageIndex - b.pageIndex;
+    if (a.blockIndex !== b.blockIndex) return a.blockIndex - b.blockIndex;
+    return a.sentOrder - b.sentOrder;
+  };
+
   const rangesByBlockKey = new Map<string, AiHighlightRange[]>();
   const usedSentences = new Set<string>();
-  let aiOnlyWords = 0;
-  let aiParaphrasedWords = 0;
 
-  const assignKind = (kind: TurnitinAiHighlightKind, targetWords: number, startOffset: number) => {
+  const assignWholeSentences = (
+    kind: TurnitinAiHighlightKind,
+    targetWords: number,
+    orderedList: SentenceCandidate[]
+  ) => {
     if (targetWords <= 0) return 0;
     let assigned = 0;
-    for (let i = 0; i < allSentences.length && assigned < targetWords; i++) {
-      const idx = (startOffset + i) % allSentences.length;
-      const item = allSentences[idx];
+    for (const item of orderedList) {
+      if (assigned >= targetWords) break;
       const key = `${item.paraOrder}:${item.sentOrder}`;
       if (usedSentences.has(key)) continue;
 
-      const remaining = targetWords - assigned;
+      usedSentences.add(key);
       const blockKey = `${item.pageIndex}:${item.blockIndex}`;
       const list = rangesByBlockKey.get(blockKey) ?? [];
-
-      if (item.unit.wordCount <= remaining + 3) {
-        usedSentences.add(key);
-        list.push({
-          start: item.unit.start,
-          end: item.unit.end,
-          kind,
-        });
-        rangesByBlockKey.set(blockKey, list);
-        assigned += item.unit.wordCount;
-      } else {
-        // Take exact partial slice when close to target so word counts scale smoothly step-by-step
-        const sentenceText = eligibleParas[item.paraOrder].plainText.slice(
-          item.unit.start,
-          item.unit.end
-        );
-        const partialEndOffset = sliceFirstWordsOffset(sentenceText, remaining);
-        if (partialEndOffset > 0) {
-          usedSentences.add(key);
-          list.push({
-            start: item.unit.start,
-            end: item.unit.start + partialEndOffset,
-            kind,
-          });
-          rangesByBlockKey.set(blockKey, list);
-          assigned += remaining;
-        }
-      }
+      list.push({
+        start: item.unit.start,
+        end: item.unit.end,
+        kind,
+      });
+      rangesByBlockKey.set(blockKey, list);
+      assigned += item.unit.wordCount;
     }
     return assigned;
   };
 
-  aiOnlyWords = assignKind('ai-only', targetOnlyWords, 0);
-  // Assign purple paraphrased sentences starting from later sentences so both colors read distinctly
-  const purpleStart = Math.min(
-    Math.max(0, allSentences.length - 1),
-    Math.floor(allSentences.length * 0.45)
+  // Highlight highest-scoring AI prose clusters in cyan first (exact DrillBit AI cluster priority)
+  const aiOnlyOrdered = [...allSentences].sort(sortByClusterScore);
+  const aiOnlyWords = assignWholeSentences('ai-only', targetOnlyWords, aiOnlyOrdered);
+
+  // Highlight paraphrased-signal clusters in purple next (never overlapping cyan sentences)
+  const paraphrasedOrdered = [...allSentences].sort((a, b) => {
+    const aRank = a.clusterScore + a.paraphraseSignal;
+    const bRank = b.clusterScore + b.paraphraseSignal;
+    if (bRank !== aRank) return bRank - aRank;
+    return sortByClusterScore(a, b);
+  });
+  const aiParaphrasedWords = assignWholeSentences(
+    'ai-paraphrased',
+    targetParaWords,
+    paraphrasedOrdered
   );
-  aiParaphrasedWords = assignKind('ai-paraphrased', targetParaWords, purpleStart);
 
   let aiOnlyGroupCount = 0;
   let aiParaphrasedGroupCount = 0;
@@ -455,7 +499,6 @@ export function scaleTurnitinAiHighlightsToPercent(
         const plainText = stripTurnitinAiHtmlToPlain(innerHtml);
         const rendered = renderTurnitinAiParagraphHtml(plainText, ranges);
 
-        // Count merged contiguous groups per kind
         const cyanMatches = rendered.match(/data-trn-ai-hl="ai-only"/g);
         const purpleMatches = rendered.match(/data-trn-ai-hl="ai-paraphrased"/g);
         aiOnlyGroupCount += cyanMatches ? cyanMatches.length : 0;
@@ -472,6 +515,195 @@ export function scaleTurnitinAiHighlightsToPercent(
     aiOnlyWords,
     aiParaphrasedWords,
     totalEligibleWords,
+    aiOnlyGroupCount,
+    aiParaphrasedGroupCount,
+  };
+}
+
+export interface EligibleAiSentence {
+  id: string;
+  pageIndex: number;
+  blockIndex: number;
+  start: number;
+  end: number;
+  wordCount: number;
+  text: string;
+}
+
+export type RealAiSentenceLabel = 'human' | 'ai-only' | 'ai-paraphrased';
+
+export interface RealAiSentenceResult {
+  id: string;
+  label: RealAiSentenceLabel;
+  aiConfidence: number;
+}
+
+/**
+ * Extracts every eligible long-form sentence from Turnitin AI body pages using the exact
+ * DrillBit AI exclusion rules (headings, author blocks, placeholders, proposal notices,
+ * tables/figures, and References/Bibliography are strictly skipped).
+ */
+export function extractTurnitinAiEligibleSentences(pages: DocPage[]): {
+  sentences: EligibleAiSentence[];
+  totalEligibleWords: number;
+} {
+  const sentences: EligibleAiSentence[] = [];
+  let totalEligibleWords = 0;
+  let inReferencesSection = false;
+
+  pages.forEach((page, pageIndex) => {
+    const cleanHtml = clearTurnitinAiHighlightsInHtml(page.html);
+    const blockRegex = /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi;
+    let match: RegExpExecArray | null;
+    let blockIndex = 0;
+
+    while ((match = blockRegex.exec(cleanHtml)) !== null) {
+      const openTag = match[1];
+      const lowerTag = match[2].toLowerCase();
+      const innerHtml = match[3];
+      const plainText = stripTurnitinAiHtmlToPlain(innerHtml);
+      const currentBlockIdx = blockIndex;
+      blockIndex += 1;
+
+      if (isReferenceSectionBoundaryText(plainText)) {
+        inReferencesSection = true;
+        continue;
+      }
+
+      if (!isBlockEligibleForTurnitinAi(openTag, lowerTag, innerHtml, plainText, inReferencesSection)) {
+        continue;
+      }
+
+      const units = splitParagraphIntoSentenceOffsets(plainText);
+      const wc = units.reduce((acc, u) => acc + u.wordCount, 0);
+      if (wc < 5) continue;
+
+      totalEligibleWords += wc;
+      units.forEach((u, sIdx) => {
+        const text = plainText.slice(u.start, u.end).trim();
+        if (text.length < 18 || u.wordCount < 4) return;
+        sentences.push({
+          id: `p${pageIndex}-b${currentBlockIdx}-s${sIdx}`,
+          pageIndex,
+          blockIndex: currentBlockIdx,
+          start: u.start,
+          end: u.end,
+          wordCount: u.wordCount,
+          text,
+        });
+      });
+    }
+  });
+
+  return { sentences, totalEligibleWords };
+}
+
+/**
+ * Applies real AI sentence-level classifications from `/api/ai/detect` onto Turnitin AI
+ * body pages, respecting all DrillBit AI exclusions and the Turnitin <20% mask rule.
+ */
+export function applyRealAiClassificationToTurnitinPages(
+  pages: DocPage[],
+  eligibleSentences: EligibleAiSentence[],
+  results: RealAiSentenceResult[],
+  totalEligibleWords: number,
+  maskBelowTwenty = true
+): {
+  pages: DocPage[];
+  aiOnlyPercent: number;
+  aiParaphrasedPercent: number;
+  overallAiPercent: number;
+  aiOnlyWords: number;
+  aiParaphrasedWords: number;
+  aiOnlyGroupCount: number;
+  aiParaphrasedGroupCount: number;
+} {
+  const cleanedPages = pages.map((page) => ({
+    ...page,
+    html: clearTurnitinAiHighlightsInHtml(page.html),
+  }));
+
+  const byId = new Map<string, RealAiSentenceResult>();
+  for (const r of results) {
+    if (r && typeof r.id === 'string') {
+      byId.set(r.id, r);
+    }
+  }
+
+  let aiOnlyWords = 0;
+  let aiParaphrasedWords = 0;
+  const rangesByBlockKey = new Map<string, AiHighlightRange[]>();
+
+  for (const s of eligibleSentences) {
+    const cls = byId.get(s.id);
+    if (!cls || cls.label === 'human') continue;
+    const kind: TurnitinAiHighlightKind =
+      cls.label === 'ai-paraphrased' ? 'ai-paraphrased' : 'ai-only';
+    if (kind === 'ai-paraphrased') {
+      aiParaphrasedWords += s.wordCount;
+    } else {
+      aiOnlyWords += s.wordCount;
+    }
+    const blockKey = `${s.pageIndex}:${s.blockIndex}`;
+    const list = rangesByBlockKey.get(blockKey) ?? [];
+    list.push({ start: s.start, end: s.end, kind });
+    rangesByBlockKey.set(blockKey, list);
+  }
+
+  const denom = Math.max(1, totalEligibleWords);
+  const aiOnlyPercent = clampTurnitinAiPercent((aiOnlyWords / denom) * 100);
+  const aiParaphrasedPercent = clampTurnitinAiPercent(
+    Math.min(100 - aiOnlyPercent, (aiParaphrasedWords / denom) * 100)
+  );
+  const overallAiPercent = computeOverallTurnitinAiPercent(aiOnlyPercent, aiParaphrasedPercent);
+
+  if (maskBelowTwenty && overallAiPercent > 0 && overallAiPercent < 20) {
+    return {
+      pages: cleanedPages,
+      aiOnlyPercent,
+      aiParaphrasedPercent,
+      overallAiPercent,
+      aiOnlyWords,
+      aiParaphrasedWords,
+      aiOnlyGroupCount: 0,
+      aiParaphrasedGroupCount: 0,
+    };
+  }
+
+  let aiOnlyGroupCount = 0;
+  let aiParaphrasedGroupCount = 0;
+
+  const updatedPages: DocPage[] = cleanedPages.map((page, pageIndex) => {
+    let blockIndex = 0;
+    const updatedHtml = page.html.replace(
+      /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi,
+      (fullMatch, openTag: string, _tag: string, innerHtml: string, closeTag: string) => {
+        const currentBlockIdx = blockIndex;
+        blockIndex += 1;
+        const ranges = rangesByBlockKey.get(`${pageIndex}:${currentBlockIdx}`);
+        if (!ranges || ranges.length === 0) return fullMatch;
+
+        const plainText = stripTurnitinAiHtmlToPlain(innerHtml);
+        const rendered = renderTurnitinAiParagraphHtml(plainText, ranges);
+
+        const cyanMatches = rendered.match(/data-trn-ai-hl="ai-only"/g);
+        const purpleMatches = rendered.match(/data-trn-ai-hl="ai-paraphrased"/g);
+        aiOnlyGroupCount += cyanMatches ? cyanMatches.length : 0;
+        aiParaphrasedGroupCount += purpleMatches ? purpleMatches.length : 0;
+
+        return `${openTag}${rendered}${closeTag}`;
+      }
+    );
+    return { ...page, html: updatedHtml };
+  });
+
+  return {
+    pages: updatedPages,
+    aiOnlyPercent,
+    aiParaphrasedPercent,
+    overallAiPercent,
+    aiOnlyWords,
+    aiParaphrasedWords,
     aiOnlyGroupCount,
     aiParaphrasedGroupCount,
   };

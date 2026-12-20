@@ -241,10 +241,28 @@ export function getSourceColorMeta(rankIndexZeroBased: number): HighlightColorMe
  */
 export function isReferenceHeadingText(text: string): boolean {
   const normalized = text.replace(/\s+/g, ' ').trim();
-  if (!normalized || normalized.length > 85) return false;
-  return /^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)\s*[.):\-–—]?\s*)?(?:selected\s+|list\s+of\s+)?(?:references?(?:\s*(?:&|and|\/)\s*(?:bibliography|notes|further\s+reading))?|bibliography|works?\s+cited|reference\s+list|literature\s+cited|cited\s+literature)\s*:?\s*$/i.test(
+  if (!normalized || normalized.length > 95) return false;
+  return /^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)\s*[.):\-–—]?\s*)?(?:selected\s+|list\s+of\s+)?(?:references?(?:\s*(?:&|and|\/)\s*(?:bibliography|notes|citations|further\s+reading))?|bibliography|works?\s+cited|reference\s+list|literature\s+cited|cited\s+literature)(?:\s*\([^)]{1,24}\))?\s*:?\s*$/i.test(
     normalized
   );
+}
+
+/**
+ * Detects either a standalone Reference / Bibliography heading OR an inline reference
+ * section boundary line such as "Reference: Abebe, T., & Bekele, G. (2021)...".
+ */
+export function isReferenceSectionBoundaryText(text: string): boolean {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return false;
+  if (isReferenceHeadingText(normalized)) return true;
+  if (
+    /^(?:\d+(?:\.\d+)*\.?\s+)?(?:references?|bibliography|works?\s+cited|literature\s+cited)\s*[:.\-]\s+\S/i.test(
+      normalized
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -269,8 +287,94 @@ export function isHeadingLikeParagraph(text: string, isAllBold = false): boolean
 }
 
 /**
- * Detects standalone numbered IEEE/Vancouver (`[1] Author...`) or APA/Harvard
- * (`Surname, A. B. (2024). ...`) bibliography entries even without a preceding heading.
+ * Detects author blocks, affiliation lines, role labels, bracketed template placeholders,
+ * emails, keywords lines, and research-proposal status disclaimers that must NEVER be highlighted
+ * in DrillBit Plagiarism or Turnitin Plagiarism.
+ */
+export function isAuthorOrAffiliationMetadataText(text: string): boolean {
+  const trimmed = text.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return false;
+
+  // 1. Bracketed template placeholders (e.g. "[Department / Branch Name]", "[Institution Name]", "[City, State, India]", "[Email Address]")
+  const placeholderMatches = trimmed.match(
+    /\[(?:department|branch|institution|college|university|school|faculty|city|state|country|email|e-mail|address|author|guide|supervisor|advisor|mentor|name|roll|usn|id|reg|orcid|affiliation|date|phone|mobile|contact|zip|pin)[^\]]{0,60}\]/gi
+  );
+  if (placeholderMatches && placeholderMatches.length >= 1) {
+    return true;
+  }
+  // Repeated generic bracketed form fields on the same line (e.g. "[Foo] [Bar]")
+  const allBracketedFields = trimmed.match(/\[[^\]]{2,45}\]/g);
+  if (allBracketedFields && allBracketedFields.length >= 2) {
+    // Only treat as metadata if it's NOT normal prose containing multiple numeric citations like [1] [2]
+    const nonNumericFields = allBracketedFields.filter((f) => !/^\[\d{1,3}(?:[\s,\-–]\d{1,3})*\]$/.test(f));
+    if (nonNumericFields.length >= 2) {
+      return true;
+    }
+  }
+
+  // 2. Explicit author/role/affiliation labels & institutional placeholder text
+  if (
+    /\b(?:student\s+authors?|faculty\s+guides?|faculty\s+advisors?|project\s+guides?|corresponding\s+authors?|co[-\s]?authors?|research\s+scholars?|principal\s+investigators?|under\s+the\s+guidance\s+of|submitted\s+by|prepared\s+by|department\s*\/\s*branch\s+name|institution\s+name|city\s*,\s*state\s*,\s*india|email\s+address|orcid(?:\s+id)?)\b/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+
+  // 3. Lines containing email addresses (except long regular prose paragraphs that merely mention an example)
+  const hasEmail = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(trimmed);
+  if (hasEmail && trimmed.length <= 260) {
+    return true;
+  }
+  if (/^(?:e-?mail|authors?|co-?authors?|affiliations?|guides?|supervisors?|submitted\s+by|prepared\s+by|keywords?|index\s+terms?|key\s+words?|correspondence)\s*[:\-–—]/i.test(trimmed)) {
+    return true;
+  }
+
+  // 4. Institutional affiliation lines (e.g. "Dr. R. K. Verma, S. Nair — Department of Agricultural Systems Engineering, Centre for Water Resource Informatics")
+  const withoutTitlesAndInitials = trimmed
+    .replace(/\b(?:Dr|Prof|Mr|Mrs|Ms|Er|Ir|St|Jr|Sr|Dept|Univ|Vol|No)\./gi, '')
+    .replace(/\b[A-Z]\./g, '');
+  const hasSentenceBody = /[.!?]\s+[A-Z][a-z]{2,}/.test(withoutTitlesAndInitials);
+  if (
+    !hasSentenceBody &&
+    trimmed.length <= 260 &&
+    /(?:^(?:department|dept\.?|faculty|school|college|institute|institution|university|centre|center)\s+(?:of|for)\b|[—–]\s*(?:department|dept\.?|faculty|school|college|institute|institution|university|centre|center)\s+(?:of|for)\b)/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+
+  // 5. Research proposal / draft / disclaimer status notes
+  if (
+    /^(?:research\s+proposal\s*[;:\-–—]|draft\s*[;:\-–—]\s*not\s+for|disclaimer\s*:|note\s*:\s*(?:experimental\s+results|this\s+is\s+a\s+research\s+proposal))/i.test(
+      trimmed
+    ) ||
+    /\bexperimental\s+results\s+have\s+not\s+(?:yet\s+)?been\s+generated\b/i.test(trimmed)
+  ) {
+    return true;
+  }
+
+  // 6. Pure unpunctuated short author-name line (2..10 capitalized words, no period/verb cue) is already caught when bold/heading,
+  // or when containing titles like "Dr." / "Prof." / "Mr." / "Ms." with commas/ampersands and no sentence structure
+  if (
+    !hasSentenceBody &&
+    trimmed.length <= 160 &&
+    /^(?:(?:dr|prof|mr|mrs|ms|er|ir)\.\s+)+[A-Z][A-Za-z.\s,&\-–—']{2,140}$/.test(trimmed) &&
+    !/\b(?:is|are|was|were|have|has|had|shows?|demonstrates?|presents?|evaluated|examined|analyzed|analysed|observed|reported|proposed|conducted|studied|found)\b/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Detects standalone numbered IEEE/Vancouver (`[1] Author...`), APA/Harvard
+ * (`Surname, A. B. (2024). ...`), DOI, or standalone URL bibliography entries
+ * even without a preceding heading.
  */
 export function isStandaloneReferenceEntryText(text: string): boolean {
   const trimmed = text.replace(/\s+/g, ' ').trim();
@@ -288,6 +392,32 @@ export function isStandaloneReferenceEntryText(text: string): boolean {
   ) {
     return true;
   }
+  // Standalone DOI or URL reference line
+  if (/^(?:doi\s*:|https?:\/\/\S+$)/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Single shared exclusion predicate used by BOTH DrillBit Plagiarism and Turnitin Plagiarism
+ * (automatic scan, % scaling, and manual highlight brush) so rules are always 100% identical.
+ */
+export function isNonHighlightableParagraph(
+  text: string,
+  options: {
+    isAllBold?: boolean;
+    isCentered?: boolean;
+    isAllItalic?: boolean;
+  } = {}
+): boolean {
+  const trimmed = text.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return true;
+  if (options.isCentered || options.isAllItalic) return true;
+  if (isReferenceSectionBoundaryText(trimmed)) return true;
+  if (isHeadingLikeParagraph(trimmed, Boolean(options.isAllBold))) return true;
+  if (isStandaloneReferenceEntryText(trimmed)) return true;
+  if (isAuthorOrAffiliationMetadataText(trimmed)) return true;
   return false;
 }
 
@@ -321,13 +451,12 @@ export function autoHighlightBlocks(
     }
     if (b.type !== 'paragraph') return;
     const text = b.segments.map((s) => s.text).join('');
-    if (isReferenceHeadingText(text)) {
+    if (isReferenceSectionBoundaryText(text)) {
       scanInReferences = true;
       return;
     }
     if (scanInReferences) return;
-    if (isHeadingLikeParagraph(text, isBlockAllBold(b.segments))) return;
-    if (isStandaloneReferenceEntryText(text)) return;
+    if (isNonHighlightableParagraph(text, { isAllBold: isBlockAllBold(b.segments) })) return;
     if (text.trim().length >= 75) {
       eligibleIndices.add(idx);
     }

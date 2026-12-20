@@ -759,6 +759,10 @@
   -webkit-box-decoration-break: clone;
 }
 
+.turnitin-hl-head {
+  white-space: nowrap;
+}
+
 .turnitin-hl::after {
   content: "";
   display: inline-block;

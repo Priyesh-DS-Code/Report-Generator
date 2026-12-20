@@ -3,9 +3,8 @@ import { Check, Eraser, X } from 'lucide-react';
 import type { DocPage } from '../types/report';
 import type { TurnitinToolMode } from '../types/turnitin';
 import {
-  isHeadingLikeParagraph,
-  isReferenceHeadingText,
-  isStandaloneReferenceEntryText,
+  isNonHighlightableParagraph,
+  isReferenceSectionBoundaryText,
 } from '../utils/highlightEngine';
 import { htmlContainsReferenceHeading, sanitizeDocHtml } from '../utils/docPageEditor';
 import {
@@ -71,6 +70,14 @@ function getTurnitinHighlightAncestor(
 function unwrapTurnitinHighlightSpan(span: HTMLSpanElement): void {
   span.querySelectorAll('.turnitin-gutter-anchor').forEach((a) => a.remove());
   span.querySelectorAll('sup.source-sup').forEach((s) => s.remove());
+  span.querySelectorAll('.turnitin-hl-head').forEach((head) => {
+    const headParent = head.parentNode;
+    if (!headParent) return;
+    while (head.firstChild) {
+      headParent.insertBefore(head.firstChild, head);
+    }
+    headParent.removeChild(head);
+  });
   const parent = span.parentNode;
   if (!parent) return;
   while (span.firstChild) {
@@ -413,7 +420,7 @@ export const TurnitinBodyPages = React.forwardRef<
 
       for (const block of blocks) {
         const plain = getBlockPlainTextWithoutBadges(block);
-        if (isReferenceHeadingText(plain)) {
+        if (isReferenceSectionBoundaryText(plain)) {
           seenRefHeading = true;
         }
 
@@ -432,8 +439,14 @@ export const TurnitinBodyPages = React.forwardRef<
           return true;
         }
         if (seenRefHeading) return true;
-        if (isHeadingLikeParagraph(plain, isDomBlockAllBold(block))) return true;
-        if (isStandaloneReferenceEntryText(plain)) return true;
+        if (
+          isNonHighlightableParagraph(plain, {
+            isAllBold: isDomBlockAllBold(block),
+            isCentered: window.getComputedStyle(block).textAlign === 'center',
+          })
+        ) {
+          return true;
+        }
       }
 
       return false;

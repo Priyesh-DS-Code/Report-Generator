@@ -11,6 +11,10 @@ import {
   PlagiarismApiError,
   suggestAdditionalReportSources,
 } from './server/plagiarismService';
+import {
+  AiDetectionError,
+  analyzeRealAiWriting,
+} from './server/aiDetectionService';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -380,6 +384,59 @@ async function startServer() {
           return;
         }
         res.status(500).json({ error: 'Failed to find additional report-related sources.' });
+      }
+    }
+  );
+
+  // Real AI-writing detection: classifies each eligible sentence using Gemini (human vs ai-only vs ai-paraphrased)
+  app.post(
+    '/api/ai/detect',
+    express.json({ limit: '2mb' }),
+    async (req, res) => {
+      const body = req.body as {
+        title?: unknown;
+        sentences?: unknown;
+      } | null;
+
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ error: 'Invalid AI detection request payload.' });
+        return;
+      }
+
+      const title =
+        typeof body.title === 'string' ? body.title.trim().slice(0, 300) : 'Academic Manuscript';
+
+      const rawSentences = Array.isArray(body.sentences) ? body.sentences : [];
+      const sentences: Array<{ id: string; text: string; wordCount?: number }> = [];
+      for (const item of rawSentences) {
+        if (sentences.length >= 250) break;
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as { id?: unknown; text?: unknown; wordCount?: unknown };
+        const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 64) : '';
+        const text = typeof rec.text === 'string' ? rec.text.replace(/\s+/g, ' ').trim().slice(0, 1200) : '';
+        if (!id || text.length < 10) continue;
+        const wc = Number(rec.wordCount);
+        sentences.push({
+          id,
+          text,
+          ...(Number.isFinite(wc) && wc > 0 ? { wordCount: Math.round(wc) } : {}),
+        });
+      }
+
+      if (sentences.length === 0) {
+        res.status(400).json({ error: 'No eligible body sentences provided for AI detection.' });
+        return;
+      }
+
+      try {
+        const result = await analyzeRealAiWriting({ title, sentences });
+        res.status(200).json(result);
+      } catch (err) {
+        if (err instanceof AiDetectionError) {
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
+        res.status(500).json({ error: 'Failed to run real AI detection.' });
       }
     }
   );

@@ -6,9 +6,8 @@ import type {
 } from '../types/turnitin';
 import { countWordsFromHtml, escapeHtml } from './docPageEditor';
 import {
-  isHeadingLikeParagraph,
-  isReferenceHeadingText,
-  isStandaloneReferenceEntryText,
+  isNonHighlightableParagraph,
+  isReferenceSectionBoundaryText,
 } from './highlightEngine';
 import { findPhraseOffsetInText, type PlagiarismMatchPhrase } from './plagiarismMatcher';
 
@@ -262,10 +261,11 @@ export function clearTurnitinHighlightsInHtml(html: string): string {
     )
     .replace(/<sup[^>]*class="[^"]*source-sup[^"]*"[^>]*>[\s\S]*?<\/sup>/gi, '');
 
-  // Unwrap turnitin-hl spans iteratively in case any nested spans exist
-  for (let pass = 0; pass < 3; pass++) {
+  // Unwrap turnitin-hl and turnitin-hl-head spans iteratively in case any nested spans exist
+  for (let pass = 0; pass < 4; pass++) {
     const prev = next;
     next = next
+      .replace(/<span[^>]*class="[^"]*turnitin-hl-head[^"]*"[^>]*>([\s\S]*?)<\/span>/gi, '$1')
       .replace(/<span[^>]*data-turnitin-hl="true"[^>]*>([\s\S]*?)<\/span>/gi, '$1')
       .replace(/<span[^>]*data-highlight-span="true"[^>]*>([\s\S]*?)<\/span>/gi, '$1');
     if (next === prev) break;
@@ -327,7 +327,15 @@ export function buildTurnitinHighlightMarkup(
 ): string {
   const safeRank = Math.max(1, Math.min(99, Math.round(sourceRank) || 1));
   const meta = getTurnitinBodyHighlightMeta(safeRank);
-  return `<span class="turnitin-hl ${meta.highlightClass}" data-turnitin-hl="true" data-source-index="${safeRank}" data-highlight-slot="${meta.slot}"><span class="turnitin-gutter-anchor" contenteditable="false" data-source-index="${safeRank}"><span class="turnitin-gutter-pill ${meta.pillClass}" data-source-index="${safeRank}"></span></span>${escapeHtml(text)}</span>`;
+  const anchorHtml = `<span class="turnitin-gutter-anchor" contenteditable="false" data-source-index="${safeRank}"><span class="turnitin-gutter-pill ${meta.pillClass}" data-source-index="${safeRank}"></span></span>`;
+
+  // Glue the gutter badge to the first word so the badge can never orphan at the end of a wrapped line
+  const firstWordMatch = text.match(/^(\S{1,24})([\s\S]*)$/);
+  const innerHtml = firstWordMatch
+    ? `<span class="turnitin-hl-head">${anchorHtml}${escapeHtml(firstWordMatch[1])}</span>${escapeHtml(firstWordMatch[2])}`
+    : `${anchorHtml}${escapeHtml(text)}`;
+
+  return `<span class="turnitin-hl ${meta.highlightClass}" data-turnitin-hl="true" data-source-index="${safeRank}" data-highlight-slot="${meta.slot}">${innerHtml}</span>`;
 }
 
 function isInnerHtmlAllBold(innerHtml: string): boolean {
@@ -442,7 +450,7 @@ export function applyTurnitinHighlightsToPages(
         const lowerTag = tagName.toLowerCase();
         const plainText = stripTurnitinHtmlToPlainSingleLine(innerHtml);
 
-        if (isReferenceHeadingText(plainText)) {
+        if (isReferenceSectionBoundaryText(plainText)) {
           inReferencesSection = true;
           return fullMatch;
         }
@@ -451,9 +459,15 @@ export function applyTurnitinHighlightsToPages(
         }
         if (inReferencesSection) return fullMatch;
         if (lowerTag !== 'p') return fullMatch;
-        if (isHeadingLikeParagraph(plainText, isInnerHtmlAllBold(innerHtml))) return fullMatch;
-        if (isAuthorBylineOrCenteredParagraph(openTag, innerHtml)) return fullMatch;
-        if (isStandaloneReferenceEntryText(plainText)) return fullMatch;
+        if (
+          isNonHighlightableParagraph(plainText, {
+            isAllBold: isInnerHtmlAllBold(innerHtml),
+            isCentered: /text-align\s*:\s*center/i.test(openTag),
+            isAllItalic: isAuthorBylineOrCenteredParagraph('', innerHtml),
+          })
+        ) {
+          return fullMatch;
+        }
         if (/<(table|figure|img)\b/i.test(innerHtml)) return fullMatch;
         if (preserveExisting && /data-turnitin-hl="true"/i.test(innerHtml)) return fullMatch;
 
@@ -515,7 +529,21 @@ interface TurnitinCandidateChunk {
   pageIndex: number;
   blockIndex: number;
   wordTokens: WordTokenOffset[];
-  sourceRank: number;
+  sourceRank: number | null;
+}
+
+/**
+ * Counts open unclosed `[` brackets in `text` slice so highlight boundaries never split
+ * bracketed expressions or citations mid-way.
+ */
+function hasUnclosedBracket(text: string): boolean {
+  let sqDepth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '[') sqDepth += 1;
+    else if (ch === ']') sqDepth = Math.max(0, sqDepth - 1);
+  }
+  return sqDepth > 0;
 }
 
 /**
@@ -569,7 +597,7 @@ export function scaleTurnitinHighlightsToPercent(
       const currentBlockIdx = blockIndex;
       blockIndex += 1;
 
-      if (isReferenceHeadingText(plainText)) {
+      if (isReferenceSectionBoundaryText(plainText)) {
         inReferencesSection = true;
         continue;
       }
@@ -578,9 +606,11 @@ export function scaleTurnitinHighlightsToPercent(
         !inReferencesSection &&
         lowerTag === 'p' &&
         !/\bdoc-h[1-6]\b/i.test(openTag) &&
-        !isHeadingLikeParagraph(plainText, isInnerHtmlAllBold(innerHtml)) &&
-        !isAuthorBylineOrCenteredParagraph(openTag, innerHtml) &&
-        !isStandaloneReferenceEntryText(plainText) &&
+        !isNonHighlightableParagraph(plainText, {
+          isAllBold: isInnerHtmlAllBold(innerHtml),
+          isCentered: /text-align\s*:\s*center/i.test(openTag),
+          isAllItalic: isAuthorBylineOrCenteredParagraph('', innerHtml),
+        }) &&
         !/<(table|figure|img)\b/i.test(innerHtml) &&
         plainText.length >= 25;
 
@@ -652,8 +682,10 @@ export function scaleTurnitinHighlightsToPercent(
   });
 
   const rankSchedule = buildWeightedTurnitinRanks(sources);
-  let scheduleCursor = priority1Chunks.length;
+  let assignedScheduleCursor = 0;
 
+  // Match DrillBit's natural phrase lengths (10–15 words), snapping to sentence ends ([.!?])
+  // rather than commas/semicolons, and never splitting inside `[...]` brackets.
   const perParaChunks: TurnitinCandidateChunk[][] = eligibleParas.map((para, pIdx) => {
     const claimed = claimedTokenIndices[pIdx];
     const chunks: TurnitinCandidateChunk[] = [];
@@ -674,26 +706,38 @@ export function scaleTurnitinHighlightsToPercent(
       let cursor = 0;
       while (cursor < run.length) {
         const remaining = run.length - cursor;
-        if (remaining <= 11) {
+        if (remaining <= 15) {
           const sliceIndices = run.slice(cursor);
           chunks.push({
             pageIndex: para.pageIndex,
             blockIndex: para.blockIndex,
             wordTokens: sliceIndices.map((t) => para.tokens[t]),
-            sourceRank: rankSchedule[scheduleCursor % rankSchedule.length],
+            sourceRank: null,
           });
-          scheduleCursor += 1;
           break;
         }
 
-        let chunkLen = 8;
-        for (let probe = 5; probe <= Math.min(12, remaining - 3); probe++) {
+        // Look for a clean sentence boundary between 8 and 16 words ahead (exact DrillBit rule)
+        let chunkLen = 12;
+        for (let probe = 8; probe <= Math.min(16, remaining - 4); probe++) {
           const tok = para.tokens[run[cursor + probe - 1]];
           const wordStr = para.plainText.slice(tok.start, tok.end);
-          if (/[.!?,;]$/.test(wordStr)) {
+          if (/[.!?]$/.test(wordStr)) {
             chunkLen = probe;
             break;
           }
+        }
+
+        // Avoid breaking mid-bracket (`[...]`) by extending to closing `]` when nearby
+        let endTok = para.tokens[run[cursor + chunkLen - 1]];
+        const startTok = para.tokens[run[cursor]];
+        while (
+          chunkLen < remaining &&
+          chunkLen < 18 &&
+          hasUnclosedBracket(para.plainText.slice(startTok.start, endTok.end))
+        ) {
+          chunkLen += 1;
+          endTok = para.tokens[run[cursor + chunkLen - 1]];
         }
 
         const sliceIndices = run.slice(cursor, cursor + chunkLen);
@@ -701,9 +745,8 @@ export function scaleTurnitinHighlightsToPercent(
           pageIndex: para.pageIndex,
           blockIndex: para.blockIndex,
           wordTokens: sliceIndices.map((t) => para.tokens[t]),
-          sourceRank: rankSchedule[scheduleCursor % rankSchedule.length],
+          sourceRank: null,
         });
-        scheduleCursor += 1;
         cursor += chunkLen;
       }
     }
@@ -717,6 +760,7 @@ export function scaleTurnitinHighlightsToPercent(
     return chunks;
   });
 
+  // Interleave round-robin across paragraphs (1 phrase per paragraph before adding a 2nd)
   const orderedChunks: TurnitinCandidateChunk[] = [...priority1Chunks];
   const maxDepth = perParaChunks.reduce((m, list) => Math.max(m, list.length), 0);
   for (let depth = 0; depth < maxDepth; depth++) {
@@ -731,23 +775,46 @@ export function scaleTurnitinHighlightsToPercent(
   const rangesByBlockKey = new Map<string, HighlightCharRange[]>();
   let highlightedWords = 0;
   let matchGroupCount = 0;
+  const maxSourceRank = Math.max(1, sources.length);
 
   for (const chunk of orderedChunks) {
     if (highlightedWords >= targetWords) break;
     if (chunk.wordTokens.length === 0) continue;
 
     const remainingNeeded = targetWords - highlightedWords;
-    const takeCount = Math.min(chunk.wordTokens.length, remainingNeeded);
+    let takeCount = Math.min(chunk.wordTokens.length, remainingNeeded);
     if (takeCount <= 0) break;
+
+    // Avoid cutting off inside a bracketed token when trimming the boundary chunk
+    const blockPara = eligibleParas.find(
+      (p) => p.pageIndex === chunk.pageIndex && p.blockIndex === chunk.blockIndex
+    );
+    if (blockPara && takeCount < chunk.wordTokens.length) {
+      const firstStart = chunk.wordTokens[0].start;
+      while (
+        takeCount > 1 &&
+        hasUnclosedBracket(blockPara.plainText.slice(firstStart, chunk.wordTokens[takeCount - 1].end))
+      ) {
+        takeCount -= 1;
+      }
+    }
+    if (takeCount < 3 && highlightedWords > 0 && remainingNeeded < chunk.wordTokens.length) {
+      break;
+    }
 
     const firstTok = chunk.wordTokens[0];
     const lastTok = chunk.wordTokens[takeCount - 1];
+    const assignedRank =
+      chunk.sourceRank !== null
+        ? Math.max(1, Math.min(maxSourceRank, chunk.sourceRank))
+        : rankSchedule[assignedScheduleCursor++ % rankSchedule.length];
+
     const blockKey = `${chunk.pageIndex}:${chunk.blockIndex}`;
     const list = rangesByBlockKey.get(blockKey) ?? [];
     list.push({
       start: firstTok.start,
       end: lastTok.end,
-      sourceRank: chunk.sourceRank,
+      sourceRank: assignedRank,
     });
     rangesByBlockKey.set(blockKey, list);
     highlightedWords += takeCount;

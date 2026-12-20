@@ -2,9 +2,8 @@ import type { DocBlock, DocPage, HighlightColor, TextSegment } from '../types/re
 import { paginateBlocks } from './reportMath';
 import {
   getSourceColorMeta,
-  isHeadingLikeParagraph,
-  isReferenceHeadingText,
-  isStandaloneReferenceEntryText,
+  isNonHighlightableParagraph,
+  isReferenceSectionBoundaryText,
 } from './highlightEngine';
 
 let pageUidCounter = 1;
@@ -219,7 +218,7 @@ export function htmlContainsReferenceHeading(html: string): boolean {
   let match: RegExpExecArray | null;
   while ((match = blockRegex.exec(html)) !== null) {
     const plain = stripHtmlToPlainText(match[2]);
-    if (isReferenceHeadingText(plain)) {
+    if (isReferenceSectionBoundaryText(plain)) {
       return true;
     }
   }
@@ -245,7 +244,7 @@ export function autoHighlightHtmlPages(pages: DocPage[], sourceCount: number): D
         const plainText = stripHtmlToPlainText(innerHtml);
 
         // Track References / Bibliography section boundary across all pages
-        if (isReferenceHeadingText(plainText)) {
+        if (isReferenceSectionBoundaryText(plainText)) {
           inReferencesSection = true;
           return fullMatch;
         }
@@ -263,14 +262,16 @@ export function autoHighlightHtmlPages(pages: DocPage[], sourceCount: number): D
           return fullMatch;
         }
 
-        // Only auto-highlight plain body paragraphs (skip div wrappers, list items, heading-like bold paragraphs, and standalone references)
+        // Only auto-highlight plain body paragraphs (skip div wrappers, list items, headings, author/affiliation metadata, and standalone references)
         if (lowerTag !== 'p') {
           return fullMatch;
         }
-        if (isHeadingLikeParagraph(plainText, isInnerHtmlAllBold(innerHtml))) {
-          return fullMatch;
-        }
-        if (isStandaloneReferenceEntryText(plainText)) {
+        if (
+          isNonHighlightableParagraph(plainText, {
+            isAllBold: isInnerHtmlAllBold(innerHtml),
+            isCentered: /text-align\s*:\s*center/i.test(openTag),
+          })
+        ) {
           return fullMatch;
         }
 

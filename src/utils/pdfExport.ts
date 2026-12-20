@@ -7,10 +7,11 @@ export const A4_HEIGHT_MM = 297;
 export const LETTER_WIDTH_MM = 215.9;
 export const LETTER_HEIGHT_MM = 279.4;
 
-const JPEG_QUALITY = 0.86;
+export const PRINT_DPI_PIXEL_RATIO = 3.125; // Exact 300 DPI at 96-DPI CSS layout (A4: 2481x3508px, Letter: 2550x3300px)
 
 let cachedCssText: string | null = null;
 let cachedCssSignature = '';
+let cachedEmbeddedFontsPromise: Promise<string> | null = null;
 const sharedImageDataUrlCache = new Map<string, string>();
 
 /**
@@ -22,12 +23,11 @@ export function buildPdfFileName(authorName: string): string {
 }
 
 /**
- * Balances crisp typography with rapid multi-page encoding speed.
+ * Always returns full 300-DPI print-grade pixel ratio (3.125x) for maximum PDF quality
+ * regardless of page count.
  */
-export function chooseAdaptivePdfPixelRatio(pageCount: number): number {
-  if (pageCount <= 6) return 1.5;
-  if (pageCount <= 16) return 1.35;
-  return 1.2;
+export function chooseAdaptivePdfPixelRatio(_pageCount: number): number {
+  return PRINT_DPI_PIXEL_RATIO;
 }
 
 /**
@@ -207,11 +207,93 @@ function collectDocumentCssText(): string {
   }
 
   chunks.push(
-    '.pdf-export-mode .report-sheet { box-shadow: none !important; margin: 0 !important; }'
+    '.pdf-export-mode .report-sheet { box-shadow: none !important; margin: 0 !important; -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision; shape-rendering: geometricPrecision; }'
   );
   cachedCssText = chunks.join('\n');
   cachedCssSignature = sig;
   return cachedCssText;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(''));
+}
+
+function isUnicodeRangeLatinRelevant(blockText: string): boolean {
+  const rangeMatch = blockText.match(/unicode-range\s*:\s*([^;]+);/i);
+  if (!rangeMatch) return true;
+  const rangeVal = rangeMatch[1].toUpperCase();
+  // Always keep basic Latin, punctuation, symbols, and Latin-ext blocks; skip huge unused scripts (Cyrillic/Vietnamese/Greek)
+  return (
+    rangeVal.includes('U+0000-00FF') ||
+    rangeVal.includes('U+0100-02') ||
+    rangeVal.includes('U+2000-206F') ||
+    rangeVal.includes('U+20A0-20CF') ||
+    rangeVal.includes('U+0020-007F')
+  );
+}
+
+/**
+ * Fetches cross-origin Google Font stylesheets referenced by the page once per session and
+ * inlines their Latin @font-face woff2 files as base64 data URLs so standalone SVG foreignObject
+ * renders exact typography (Plus Jakarta Sans, Source Serif 4, Noto Sans, JetBrains Mono).
+ */
+function collectEmbeddedFontFaceCss(): Promise<string> {
+  if (cachedEmbeddedFontsPromise) return cachedEmbeddedFontsPromise;
+
+  cachedEmbeddedFontsPromise = (async () => {
+    try {
+      const fontLinks = Array.from(
+        document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]')
+      ).filter((link) => /fonts\.googleapis\.com/i.test(link.href));
+
+      if (fontLinks.length === 0) return '';
+
+      const fontUrlCache = new Map<string, string>();
+      const embeddedBlocks: string[] = [];
+
+      for (const link of fontLinks) {
+        try {
+          const resp = await fetch(link.href);
+          if (!resp.ok) continue;
+          const css = await resp.text();
+          const faceBlocks = css.match(/@font-face\s*\{[^}]+\}/gi) ?? [];
+
+          await Promise.all(
+            faceBlocks.map(async (block) => {
+              if (!isUnicodeRangeLatinRelevant(block)) return;
+              const urlMatch = block.match(/url\((['"]?)(https?:\/\/[^'")]+)\1\)/i);
+              if (!urlMatch) return;
+              const fontUrl = urlMatch[2];
+              let dataUrl = fontUrlCache.get(fontUrl);
+              if (!dataUrl) {
+                const fontResp = await fetch(fontUrl);
+                if (!fontResp.ok) return;
+                const mime = fontResp.headers.get('content-type') || 'font/woff2';
+                const buf = await fontResp.arrayBuffer();
+                dataUrl = `data:${mime.split(';')[0]};base64,${arrayBufferToBase64(buf)}`;
+                fontUrlCache.set(fontUrl, dataUrl);
+              }
+              embeddedBlocks.push(block.replace(urlMatch[0], `url("${dataUrl}")`));
+            })
+          );
+        } catch {
+          // Graceful fallback to system fonts if CDN fetch fails
+        }
+      }
+
+      return embeddedBlocks.join('\n');
+    } catch {
+      return '';
+    }
+  })();
+
+  return cachedEmbeddedFontsPromise;
 }
 
 async function waitForSheetImages(sheet: HTMLElement): Promise<void> {
@@ -277,12 +359,12 @@ async function resolveImgSrcToDataUrl(
   return null;
 }
 
-function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = JPEG_QUALITY): Promise<Uint8Array> {
+function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => {
         if (!blob) {
-          reject(new Error('Canvas JPEG conversion returned empty blob.'));
+          reject(new Error('Canvas PNG conversion returned empty blob.'));
           return;
         }
         blob
@@ -290,8 +372,7 @@ function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = JPEG_QUALITY): P
           .then((buf) => resolve(new Uint8Array(buf)))
           .catch(reject);
       },
-      'image/jpeg',
-      quality
+      'image/png'
     );
   });
 }
@@ -357,14 +438,21 @@ async function prepareCloneSvgImage(
 
   const serializedXhtml = new XMLSerializer().serializeToString(wrapper);
   const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${widthPx}" height="${heightPx}" viewBox="0 0 ${widthPx} ${heightPx}"><foreignObject x="0" y="0" width="100%" height="100%">${serializedXhtml}</foreignObject></svg>`;
-  const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+  const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+  const svgBlobUrl = URL.createObjectURL(svgBlob);
 
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
     image.decoding = 'async';
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('SVG foreignObject image decode failed'));
-    image.src = svgDataUrl;
+    image.onload = () => {
+      URL.revokeObjectURL(svgBlobUrl);
+      resolve(image);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(svgBlobUrl);
+      reject(new Error('SVG foreignObject image decode failed'));
+    };
+    image.src = svgBlobUrl;
   });
 
   return { widthPx, heightPx, img };
@@ -390,10 +478,14 @@ function drawPreparedSvgToReusableCanvas(
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, targetW, targetH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.scale(pixelRatio, pixelRatio);
   ctx.drawImage(prepared.img, 0, 0, prepared.widthPx, prepared.heightPx);
+  // Release decoded bitmap immediately after compositing
+  prepared.img.src = '';
 
-  return canvasToJpegBytes(canvas, JPEG_QUALITY);
+  return canvasToPngBytes(canvas);
 }
 
 /**
@@ -433,11 +525,12 @@ function prepareSheetForFallbackCapture(sheet: HTMLElement): () => void {
   };
 }
 
-async function renderSheetFallbackToJpeg(
+async function renderSheetFallbackToPng(
   sheet: HTMLElement,
   widthPx: number,
   heightPx: number,
-  pixelRatio: number
+  pixelRatio: number,
+  embeddedFontsCss: string
 ): Promise<Uint8Array> {
   const restore = prepareSheetForFallbackCapture(sheet);
   try {
@@ -447,7 +540,8 @@ async function renderSheetFallbackToJpeg(
       width: widthPx,
       height: heightPx,
       backgroundColor: '#ffffff',
-      skipFonts: true,
+      skipFonts: false,
+      fontEmbedCSS: embeddedFontsCss || undefined,
       cacheBust: false,
       filter: (node) => {
         if (
@@ -459,7 +553,7 @@ async function renderSheetFallbackToJpeg(
         return true;
       },
     });
-    const bytes = await canvasToJpegBytes(canvas, JPEG_QUALITY);
+    const bytes = await canvasToPngBytes(canvas);
     canvas.width = 0;
     canvas.height = 0;
     return bytes;
@@ -469,9 +563,9 @@ async function renderSheetFallbackToJpeg(
 }
 
 /**
- * Captures every `.report-sheet` page inside `container` using cached CSSOM SVG capture,
- * 1-page lookahead SVG decode pipelining, reusable canvas backing, and per-page main-thread yields
- * so multi-page PDFs export in a couple of seconds without ever freezing the browser UI.
+ * Captures every `.report-sheet` page inside `container` at exact 300-DPI print-grade resolution
+ * as lossless PNG pages with embedded web fonts, high-quality canvas compositing, and smooth
+ * per-page main-thread yields so the browser shows live progress while exporting razor-sharp PDFs.
  */
 export async function exportReportSheetsToPdf({
   container,
@@ -505,21 +599,25 @@ export async function exportReportSheetsToPdf({
   const pageHeightMm = isTurnitinExport ? LETTER_HEIGHT_MM : A4_HEIGHT_MM;
   const pixelRatio = chooseAdaptivePdfPixelRatio(sheets.length);
 
-  // Collect stylesheet CSS once (cached) & wait for any pending <img> elements once
-  const cssText = collectDocumentCssText();
-  await Promise.all(sheets.map((sheet) => waitForSheetImages(sheet)));
+  // Collect stylesheet CSS + embedded web fonts once (cached) & wait for any pending <img> elements once
+  const [baseCssText, embeddedFontsCss] = await Promise.all([
+    Promise.resolve(collectDocumentCssText()),
+    collectEmbeddedFontFaceCss(),
+    ...sheets.map((sheet) => waitForSheetImages(sheet)),
+  ]);
+  const fullCssText = embeddedFontsCss ? `${embeddedFontsCss}\n${baseCssText}` : baseCssText;
 
   const dimensions = sheets.map((sheet) => ({
     widthPx: Math.round(sheet.offsetWidth || sheet.getBoundingClientRect().width),
     heightPx: Math.round(sheet.offsetHeight || sheet.getBoundingClientRect().height),
   }));
 
-  // All page images are already JPEG-compressed, so compress: false avoids redundant stream deflate CPU
+  // All page images are lossless PNGs compressed with lossless FlateDecode (FAST) to stay crisp and shareable
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
     format: pageFormat,
-    compress: false,
+    compress: true,
   });
 
   const reusableCanvas = document.createElement('canvas');
@@ -531,7 +629,7 @@ export async function exportReportSheetsToPdf({
       sheets[index],
       widthPx,
       heightPx,
-      cssText,
+      fullCssText,
       sharedImageDataUrlCache
     );
   };
@@ -545,13 +643,25 @@ export async function exportReportSheetsToPdf({
       // Pipeline SVG serialization + Image decode for the next page while encoding current page
       nextPreparedPromise = startPreparedPromise(i + 1);
 
-      let jpegBytes: Uint8Array;
+      let pngBytes: Uint8Array;
       try {
         const prepared = await (currentPreparedPromise ??
-          prepareCloneSvgImage(sheets[i], widthPx, heightPx, cssText, sharedImageDataUrlCache));
-        jpegBytes = await drawPreparedSvgToReusableCanvas(reusableCanvas, prepared, pixelRatio);
+          prepareCloneSvgImage(
+            sheets[i],
+            widthPx,
+            heightPx,
+            fullCssText,
+            sharedImageDataUrlCache
+          ));
+        pngBytes = await drawPreparedSvgToReusableCanvas(reusableCanvas, prepared, pixelRatio);
       } catch {
-        jpegBytes = await renderSheetFallbackToJpeg(sheets[i], widthPx, heightPx, pixelRatio);
+        pngBytes = await renderSheetFallbackToPng(
+          sheets[i],
+          widthPx,
+          heightPx,
+          pixelRatio,
+          embeddedFontsCss
+        );
       }
 
       if (i > 0) {
@@ -560,8 +670,8 @@ export async function exportReportSheetsToPdf({
 
       const placement = computePdfImagePlacement(widthPx, heightPx, pageWidthMm, pageHeightMm);
       pdf.addImage(
-        jpegBytes,
-        'JPEG',
+        pngBytes,
+        'PNG',
         placement.x,
         placement.y,
         placement.widthMm,

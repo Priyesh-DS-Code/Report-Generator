@@ -6,8 +6,8 @@ import {
 } from './docPageEditor';
 import {
   getSourceColorMeta,
-  isHeadingLikeParagraph,
-  isReferenceHeadingText,
+  isNonHighlightableParagraph,
+  isReferenceSectionBoundaryText,
   isStandaloneReferenceEntryText,
 } from './highlightEngine';
 import { findPhraseOffsetInText } from './plagiarismMatcher';
@@ -234,7 +234,7 @@ export function scalePlagiarismHighlightsToPercent(
       const currentBlockIdx = blockIndex;
       blockIndex += 1;
 
-      if (isReferenceHeadingText(plainText)) {
+      if (isReferenceSectionBoundaryText(plainText)) {
         inReferencesSection = true;
         continue;
       }
@@ -243,9 +243,11 @@ export function scalePlagiarismHighlightsToPercent(
         !inReferencesSection &&
         lowerTag === 'p' &&
         !/\bdoc-h[1-6]\b/i.test(openTag) &&
-        !isHeadingLikeParagraph(plainText, isInnerHtmlAllBold(innerHtml)) &&
-        !isAuthorBylineOrCenteredParagraph(openTag, innerHtml) &&
-        !isStandaloneReferenceEntryText(plainText) &&
+        !isNonHighlightableParagraph(plainText, {
+          isAllBold: isInnerHtmlAllBold(innerHtml),
+          isCentered: /text-align\s*:\s*center/i.test(openTag),
+          isAllItalic: isAuthorBylineOrCenteredParagraph('', innerHtml),
+        }) &&
         !/<(table|figure|img)\b/i.test(innerHtml) &&
         plainText.length >= 25;
 

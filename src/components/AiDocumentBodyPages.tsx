@@ -6,7 +6,10 @@ import {
   aiHtmlContainsReferenceBoundary,
   isAiReferenceBoundaryLine,
 } from '../utils/aiReportEngine';
-import { isStandaloneReferenceEntryText } from '../utils/highlightEngine';
+import {
+  isNonHighlightableParagraph,
+  isStandaloneReferenceEntryText,
+} from '../utils/highlightEngine';
 
 export interface AiDocumentBodyPagesHandle {
   flushAllPagesToState: () => DocPage[];
@@ -52,6 +55,50 @@ function unwrapAiHighlightSpan(span: HTMLSpanElement): void {
     parent.insertBefore(span.firstChild, span);
   }
   parent.removeChild(span);
+}
+
+function isDomBlockAllBold(block: HTMLElement): boolean {
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  let hasText = false;
+  let curr = walker.nextNode();
+  while (curr) {
+    const parentEl = curr.parentElement;
+    if (parentEl) {
+      const text = (curr.nodeValue || '').trim();
+      if (text.length > 0) {
+        hasText = true;
+        const inBoldTag = Boolean(parentEl.closest('strong, b'));
+        const fontWeight = Number(window.getComputedStyle(parentEl).fontWeight);
+        if (!inBoldTag && !(Number.isFinite(fontWeight) && fontWeight >= 600)) {
+          return false;
+        }
+      }
+    }
+    curr = walker.nextNode();
+  }
+  return hasText;
+}
+
+function isDomBlockAllItalic(block: HTMLElement): boolean {
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  let hasText = false;
+  let curr = walker.nextNode();
+  while (curr) {
+    const parentEl = curr.parentElement;
+    if (parentEl) {
+      const text = (curr.nodeValue || '').trim();
+      if (text.length > 0) {
+        hasText = true;
+        const inItalicTag = Boolean(parentEl.closest('em, i'));
+        const fontStyle = window.getComputedStyle(parentEl).fontStyle;
+        if (!inItalicTag && fontStyle !== 'italic' && fontStyle !== 'oblique') {
+          return false;
+        }
+      }
+    }
+    curr = walker.nextNode();
+  }
+  return hasText;
 }
 
 interface EditableAiPageSheetProps {
@@ -240,6 +287,22 @@ export const AiDocumentBodyPages = React.forwardRef<
       range: Range,
       pageHit: { pageId: string; root: HTMLDivElement; index: number } | null
     ): boolean => {
+      const startEl =
+        range.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.startContainer as HTMLElement)
+          : range.startContainer.parentElement;
+      const endEl =
+        range.endContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.endContainer as HTMLElement)
+          : range.endContainer.parentElement;
+
+      if (
+        startEl?.closest('h1, h2, h3, h4, h5, h6, .doc-h1, .doc-h2, .doc-h3, table, figure') ||
+        endEl?.closest('h1, h2, h3, h4, h5, h6, .doc-h1, .doc-h2, .doc-h3, table, figure')
+      ) {
+        return true;
+      }
+
       if (!pageHit) return false;
 
       // If any preceding body page started the References / Bibliography section, skip highlighting
@@ -253,7 +316,9 @@ export const AiDocumentBodyPages = React.forwardRef<
       }
 
       const blocks = Array.from(
-        pageHit.root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6, p, div, li')
+        pageHit.root.querySelectorAll<HTMLElement>(
+          'h1, h2, h3, h4, h5, h6, p, div, li, blockquote'
+        )
       );
       let seenRef = false;
       for (const block of blocks) {
@@ -266,7 +331,29 @@ export const AiDocumentBodyPages = React.forwardRef<
           : range.intersectsNode(block);
         if (!intersects) continue;
 
-        if (seenRef || isStandaloneReferenceEntryText(plain)) {
+        if (
+          /^H[1-6]$/.test(block.tagName) ||
+          block.classList.contains('doc-h1') ||
+          block.classList.contains('doc-h2') ||
+          block.classList.contains('doc-h3') ||
+          Boolean(block.closest('table, figure'))
+        ) {
+          return true;
+        }
+        if (seenRef) return true;
+        const isCentered =
+          block.style.textAlign === 'center' ||
+          window.getComputedStyle(block).textAlign === 'center';
+        if (
+          isNonHighlightableParagraph(plain, {
+            isAllBold: isDomBlockAllBold(block),
+            isCentered,
+            isAllItalic: isDomBlockAllItalic(block),
+          })
+        ) {
+          return true;
+        }
+        if (isStandaloneReferenceEntryText(plain)) {
           return true;
         }
       }

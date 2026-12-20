@@ -2,11 +2,12 @@ import React, { useEffect, useImperativeHandle, useRef } from 'react';
 import type { DocPage } from '../types/report';
 import type { TurnitinAiHighlightKind, TurnitinAiToolMode } from '../types/turnitinAi';
 import {
-  isHeadingLikeParagraph,
-  isReferenceHeadingText,
+  isNonHighlightableParagraph,
+  isReferenceSectionBoundaryText,
   isStandaloneReferenceEntryText,
 } from '../utils/highlightEngine';
-import { htmlContainsReferenceHeading, sanitizeDocHtml } from '../utils/docPageEditor';
+import { aiHtmlContainsReferenceBoundary } from '../utils/aiReportEngine';
+import { sanitizeDocHtml } from '../utils/docPageEditor';
 import { TurnitinRunningBar } from './TurnitinHeaderFooter';
 
 export interface TurnitinAiBodyPagesHandle {
@@ -80,6 +81,28 @@ function isDomBlockAllBold(block: HTMLElement): boolean {
         const inBoldTag = Boolean(parentEl.closest('strong, b'));
         const fontWeight = Number(window.getComputedStyle(parentEl).fontWeight);
         if (!inBoldTag && !(Number.isFinite(fontWeight) && fontWeight >= 600)) {
+          return false;
+        }
+      }
+    }
+    curr = walker.nextNode();
+  }
+  return hasText;
+}
+
+function isDomBlockAllItalic(block: HTMLElement): boolean {
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  let hasText = false;
+  let curr = walker.nextNode();
+  while (curr) {
+    const parentEl = curr.parentElement;
+    if (parentEl) {
+      const text = (curr.nodeValue || '').trim();
+      if (text.length > 0) {
+        hasText = true;
+        const inItalicTag = Boolean(parentEl.closest('em, i'));
+        const fontStyle = window.getComputedStyle(parentEl).fontStyle;
+        if (!inItalicTag && fontStyle !== 'italic' && fontStyle !== 'oblique') {
           return false;
         }
       }
@@ -304,8 +327,8 @@ export const TurnitinAiBodyPages = React.forwardRef<
           : range.endContainer.parentElement;
 
       if (
-        startEl?.closest('h1, h2, h3, h4, h5, h6, .doc-h1, .doc-h2, .doc-h3') ||
-        endEl?.closest('h1, h2, h3, h4, h5, h6, .doc-h1, .doc-h2, .doc-h3')
+        startEl?.closest('h1, h2, h3, h4, h5, h6, .doc-h1, .doc-h2, .doc-h3, table, figure') ||
+        endEl?.closest('h1, h2, h3, h4, h5, h6, .doc-h1, .doc-h2, .doc-h3, table, figure')
       ) {
         return true;
       }
@@ -316,7 +339,7 @@ export const TurnitinAiBodyPages = React.forwardRef<
         const prevPage = pages[i];
         const prevRoot = editorMapRef.current.get(prevPage.id);
         const prevHtml = prevRoot ? prevRoot.innerHTML : prevPage.html;
-        if (htmlContainsReferenceHeading(prevHtml)) {
+        if (aiHtmlContainsReferenceBoundary(prevHtml)) {
           return true;
         }
       }
@@ -330,7 +353,7 @@ export const TurnitinAiBodyPages = React.forwardRef<
 
       for (const block of blocks) {
         const plain = (block.textContent || '').replace(/\s+/g, ' ').trim();
-        if (isReferenceHeadingText(plain)) {
+        if (isReferenceSectionBoundaryText(plain)) {
           seenRefHeading = true;
         }
 
@@ -344,12 +367,24 @@ export const TurnitinAiBodyPages = React.forwardRef<
           /^H[1-6]$/.test(block.tagName) ||
           block.classList.contains('doc-h1') ||
           block.classList.contains('doc-h2') ||
-          block.classList.contains('doc-h3')
+          block.classList.contains('doc-h3') ||
+          Boolean(block.closest('table, figure'))
         ) {
           return true;
         }
         if (seenRefHeading) return true;
-        if (isHeadingLikeParagraph(plain, isDomBlockAllBold(block))) return true;
+        const isCentered =
+          block.style.textAlign === 'center' ||
+          window.getComputedStyle(block).textAlign === 'center';
+        if (
+          isNonHighlightableParagraph(plain, {
+            isAllBold: isDomBlockAllBold(block),
+            isCentered,
+            isAllItalic: isDomBlockAllItalic(block),
+          })
+        ) {
+          return true;
+        }
         if (isStandaloneReferenceEntryText(plain)) return true;
       }
 

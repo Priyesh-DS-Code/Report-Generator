@@ -3,9 +3,8 @@ import { Check, Eraser, X } from 'lucide-react';
 import type { DocPage, HighlightColor, HighlightToolMode } from '../types/report';
 import {
   HIGHLIGHT_PALETTE,
-  isHeadingLikeParagraph,
-  isReferenceHeadingText,
-  isStandaloneReferenceEntryText,
+  isNonHighlightableParagraph,
+  isReferenceSectionBoundaryText,
 } from '../utils/highlightEngine';
 import { htmlContainsReferenceHeading, sanitizeDocHtml } from '../utils/docPageEditor';
 
@@ -390,7 +389,7 @@ export const DocumentBodyPages = React.forwardRef<
 
       for (const block of blocks) {
         const plain = getBlockPlainTextWithoutBadges(block);
-        if (isReferenceHeadingText(plain)) {
+        if (isReferenceSectionBoundaryText(plain)) {
           seenRefHeading = true;
         }
 
@@ -411,10 +410,12 @@ export const DocumentBodyPages = React.forwardRef<
         if (seenRefHeading) {
           return true;
         }
-        if (isHeadingLikeParagraph(plain, isDomBlockAllBold(block))) {
-          return true;
-        }
-        if (isStandaloneReferenceEntryText(plain)) {
+        if (
+          isNonHighlightableParagraph(plain, {
+            isAllBold: isDomBlockAllBold(block),
+            isCentered: window.getComputedStyle(block).textAlign === 'center',
+          })
+        ) {
           return true;
         }
       }

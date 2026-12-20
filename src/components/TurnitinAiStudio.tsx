@@ -10,11 +10,15 @@ import type {
 } from '../types/turnitinAi';
 import { createInitialTurnitinAiState } from '../data/sampleTurnitinAiDocument';
 import {
+  applyRealAiClassificationToTurnitinPages,
   blocksToTurnitinAiPages,
   buildTurnitinAiPdfFileName,
   clearTurnitinAiHighlightsInHtml,
   countTurnitinAiDocumentMetrics,
+  extractTurnitinAiEligibleSentences,
   scaleTurnitinAiHighlightsToPercent,
+  type EligibleAiSentence,
+  type RealAiSentenceResult,
 } from '../utils/turnitinAiEngine';
 import {
   formatFileSizeLabel,
@@ -50,6 +54,9 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
   const [recalcNotice, setRecalcNotice] = useState<string | null>(null);
   const [uploadLoading, setUploadLoading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [aiScanning, setAiScanning] = useState(false);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [pdfExporting, setPdfExporting] = useState(false);
   const [pdfProgress, setPdfProgress] = useState<string | null>(null);
@@ -58,6 +65,11 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
   const reportContainerRef = useRef<HTMLDivElement | null>(null);
   const docBodyRef = useRef<TurnitinAiBodyPagesHandle | null>(null);
   const recalcTimerRef = useRef<number | null>(null);
+  const lastRealAiRef = useRef<{
+    eligibleSentences: EligibleAiSentence[];
+    results: RealAiSentenceResult[];
+    totalEligibleWords: number;
+  } | null>(null);
   const reportRef = useRef<TurnitinAiReportState>(report);
   reportRef.current = report;
 
@@ -95,7 +107,41 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
         return;
       }
 
+      const onlyMaskToggled =
+        patch.maskBelowTwenty !== undefined &&
+        patch.aiOnlyPercent === undefined &&
+        patch.aiParaphrasedPercent === undefined;
+
       const flushedPages = getFlushedPages(current.docPages);
+
+      if (onlyMaskToggled && lastRealAiRef.current) {
+        const applied = applyRealAiClassificationToTurnitinPages(
+          flushedPages,
+          lastRealAiRef.current.eligibleSentences,
+          lastRealAiRef.current.results,
+          lastRealAiRef.current.totalEligibleWords,
+          nextDetection.maskBelowTwenty
+        );
+        setReport((prev) => ({
+          ...prev,
+          detection: {
+            ...nextDetection,
+            aiOnlyPercent: applied.aiOnlyPercent,
+            aiParaphrasedPercent: applied.aiParaphrasedPercent,
+            aiOnlyGroupCount: applied.aiOnlyGroupCount,
+            aiParaphrasedGroupCount: applied.aiParaphrasedGroupCount,
+          },
+          docPages: applied.pages,
+        }));
+        setDocSyncVersion((v) => v + 1);
+        return;
+      }
+
+      if (patch.aiOnlyPercent !== undefined || patch.aiParaphrasedPercent !== undefined) {
+        lastRealAiRef.current = null;
+        setAiNotice(null);
+      }
+
       const scaled = scaleTurnitinAiHighlightsToPercent(
         flushedPages,
         nextDetection.aiOnlyPercent,
@@ -151,7 +197,97 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
     });
   }, [updateMetadata]);
 
+  const handleScanRealAi = useCallback(async () => {
+    if (aiScanning) return;
+    setAiError(null);
+    setAiNotice(null);
+
+    const current = reportRef.current;
+    const flushed = getFlushedPages(current.docPages);
+    const { sentences, totalEligibleWords } = extractTurnitinAiEligibleSentences(flushed);
+
+    if (sentences.length === 0) {
+      setAiError('No eligible long-form body sentences found to scan.');
+      return;
+    }
+
+    setAiScanning(true);
+    try {
+      const response = await fetch('/api/ai/detect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: current.metadata.documentTitle || current.metadata.fileName,
+          sentences: sentences.map((s) => ({
+            id: s.id,
+            text: s.text,
+            wordCount: s.wordCount,
+          })),
+        }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        results?: RealAiSentenceResult[];
+        analyzedCount?: number;
+        error?: string;
+      };
+
+      if (!response.ok || !Array.isArray(data.results)) {
+        throw new Error(data.error || `AI detection failed (HTTP ${response.status}).`);
+      }
+
+      const applied = applyRealAiClassificationToTurnitinPages(
+        flushed,
+        sentences,
+        data.results,
+        totalEligibleWords,
+        current.detection.maskBelowTwenty
+      );
+
+      lastRealAiRef.current = {
+        eligibleSentences: sentences,
+        results: data.results,
+        totalEligibleWords,
+      };
+
+      setReport((prev) => ({
+        ...prev,
+        detection: {
+          ...prev.detection,
+          aiOnlyPercent: applied.aiOnlyPercent,
+          aiParaphrasedPercent: applied.aiParaphrasedPercent,
+          aiOnlyGroupCount: applied.aiOnlyGroupCount,
+          aiParaphrasedGroupCount: applied.aiParaphrasedGroupCount,
+        },
+        docPages: applied.pages,
+      }));
+      setDocSyncVersion((v) => v + 1);
+
+      const analyzed = data.analyzedCount ?? sentences.length;
+      if (
+        current.detection.maskBelowTwenty &&
+        applied.overallAiPercent > 0 &&
+        applied.overallAiPercent < 20
+      ) {
+        setAiNotice(
+          `Scanned ${analyzed} sentences: ${applied.overallAiPercent}% AI detected (masked as *% because score is under 20%).`
+        );
+      } else {
+        setAiNotice(
+          `Scanned ${analyzed} sentences: ${applied.aiOnlyPercent}% AI-generated, ${applied.aiParaphrasedPercent}% AI-paraphrased.`
+        );
+      }
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Unable to run real AI detection.');
+    } finally {
+      setAiScanning(false);
+    }
+  }, [aiScanning, getFlushedPages]);
+
   const handleAutoDetectHighlights = useCallback(() => {
+    lastRealAiRef.current = null;
+    setAiNotice(null);
+    setAiError(null);
     const current = reportRef.current;
     const flushed = getFlushedPages(current.docPages);
     const scaled = scaleTurnitinAiHighlightsToPercent(
@@ -177,6 +313,9 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
   }, [getFlushedPages]);
 
   const handleClearHighlights = useCallback(() => {
+    lastRealAiRef.current = null;
+    setAiNotice(null);
+    setAiError(null);
     const flushed = getFlushedPages(reportRef.current.docPages);
     setReport((prev) => ({
       ...prev,
@@ -287,6 +426,9 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
       return;
     }
 
+    lastRealAiRef.current = null;
+    setAiNotice(null);
+    setAiError(null);
     setUploadLoading(true);
     try {
       const buffer = await file.arrayBuffer();
@@ -499,6 +641,9 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
         toolMode={toolMode}
         uploadLoading={uploadLoading}
         uploadError={uploadError}
+        aiScanning={aiScanning}
+        aiNotice={aiNotice}
+        aiError={aiError}
         pdfExporting={pdfExporting}
         pdfProgress={pdfProgress}
         pdfError={pdfError}
@@ -507,6 +652,7 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
         onRefreshTimestamp={handleRefreshTimestamp}
         onUpdateDetection={handleUpdateDetection}
         onChangeToolMode={setToolMode}
+        onScanRealAi={handleScanRealAi}
         onAutoDetectHighlights={handleAutoDetectHighlights}
         onClearHighlights={handleClearHighlights}
         onDownloadPdf={handleDownloadPdf}

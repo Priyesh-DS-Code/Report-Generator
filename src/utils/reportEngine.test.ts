@@ -290,9 +290,9 @@ test('pdfExport helpers build db_report_<Author_Name>.pdf filenames, adapt pixel
   assert.equal(buildAuthorReportFileName('Dr. R. K. Verma / S. Nair'), 'db_report_Dr_R_K_Verma_S_Nair.pdf');
   assert.equal(buildAuthorReportFileName(''), 'db_report_Author.pdf');
 
-  assert.equal(chooseAdaptivePdfPixelRatio(4), 1.5);
-  assert.equal(chooseAdaptivePdfPixelRatio(12), 1.35);
-  assert.equal(chooseAdaptivePdfPixelRatio(28), 1.2);
+  assert.equal(chooseAdaptivePdfPixelRatio(4), 3.125);
+  assert.equal(chooseAdaptivePdfPixelRatio(12), 3.125);
+  assert.equal(chooseAdaptivePdfPixelRatio(28), 3.125);
 
   assert.equal(
     haveDocPagesChanged(
@@ -1146,6 +1146,103 @@ test('turnitinEngine formats Turnitin IDs, timestamps, <1% labels, category tota
   const cleared = clearTurnitinHighlightsInHtml(joined60);
   assert.equal(cleared.includes('data-turnitin-hl'), false);
   assert.equal(cleared.includes('turnitin-gutter-anchor'), false);
+  assert.equal(cleared.includes('turnitin-hl-head'), false);
+  assert.ok(joined60.includes('class="turnitin-hl-head"'));
+});
+
+test('DrillBit and Turnitin share identical exclusion rules for author blocks, placeholders, proposal notices, and References', async () => {
+  const {
+    isAuthorOrAffiliationMetadataText,
+    isNonHighlightableParagraph,
+    isReferenceSectionBoundaryText,
+    isStandaloneReferenceEntryText,
+  } = await import('./highlightEngine');
+  const { scalePlagiarismHighlightsToPercent } = await import('./highlightScaler');
+  const { clearTurnitinHighlightsInHtml, scaleTurnitinHighlightsToPercent } = await import(
+    './turnitinEngine'
+  );
+  const { extractEligibleParagraphsFromPages } = await import('./plagiarismMatcher');
+
+  const screenshotAuthorBlock1 =
+    'Student Author Student Author Student Author [Department / Branch Name] [Department / Branch Name] [Department / Branch Name] [Institution Name] [Institution Name] [Institution Name] [City, State, India] [City, State, India] [City, State, India] [Email Address] [Email Address] [Email Address]';
+  const screenshotAuthorBlock2 =
+    'Student Author Faculty Guide [Department / Branch Name] [Department / Branch Name] [Institution Name] [Institution Name] [City, State, India] [City, State, India] [Email Address] [Email Address]';
+  const screenshotProposalNote =
+    'Research proposal; experimental results have not yet been generated.';
+  const realAffiliation =
+    'Dr. R. K. Verma, S. Nair — Department of Agricultural Systems Engineering, Centre for Water Resource Informatics';
+  const normalBodyProse =
+    'Previous research conducted at the university department examined soil moisture retention across twelve continuous growing weeks using calibrated capacitance sensors. Experimental validation confirmed that adaptive root-zone scheduling significantly reduces cumulative groundwater extraction without compromising vegetative biomass yield.';
+
+  assert.equal(isAuthorOrAffiliationMetadataText(screenshotAuthorBlock1), true);
+  assert.equal(isAuthorOrAffiliationMetadataText(screenshotAuthorBlock2), true);
+  assert.equal(isAuthorOrAffiliationMetadataText(screenshotProposalNote), true);
+  assert.equal(isAuthorOrAffiliationMetadataText(realAffiliation), true);
+  assert.equal(isAuthorOrAffiliationMetadataText('Contact: scholar@university.edu.in'), true);
+  assert.equal(isAuthorOrAffiliationMetadataText(normalBodyProse), false);
+
+  assert.equal(isReferenceSectionBoundaryText('References'), true);
+  assert.equal(isReferenceSectionBoundaryText('References (IEEE)'), true);
+  assert.equal(isReferenceSectionBoundaryText('Reference: Abebe, T., & Bekele, G. (2021).'), true);
+  assert.equal(isStandaloneReferenceEntryText('https://doi.org/10.1016/j.jhydrol.2024.130915'), true);
+
+  assert.equal(isNonHighlightableParagraph(screenshotAuthorBlock1), true);
+  assert.equal(isNonHighlightableParagraph(screenshotProposalNote), true);
+  assert.equal(isNonHighlightableParagraph(normalBodyProse), false);
+
+  const testPages = [
+    {
+      id: 'pg-test-1',
+      html: [
+        '<h2 class="doc-h2">Lakshmi Syeda Sufiya Mansoor Deeksha S L</h2>',
+        `<p class="doc-p">${screenshotAuthorBlock1}</p>`,
+        '<h2 class="doc-h2">Sneha R S Anil Kumar</h2>',
+        `<p class="doc-p">${screenshotAuthorBlock2}</p>`,
+        `<p class="doc-p">${screenshotProposalNote}</p>`,
+        '<h2 class="doc-h2">1. Introduction</h2>',
+        `<p class="doc-p">${normalBodyProse}</p>`,
+        '<h2 class="doc-h2">References</h2>',
+        '<p class="doc-p">[1] Allen, R. G., Pereira, L. S., Raes, D., &amp; Smith, M. (2021). Crop evapotranspiration guidelines. Agricultural Water Management, 248, 106782.</p>',
+        '<p class="doc-p">Continuation bibliography entry that must never be highlighted under any similarity percentage setting in either tool.</p>',
+      ].join('\n'),
+    },
+  ];
+
+  // Both extractEligibleParagraphsFromPages and BOTH scalers at 100% must agree identically:
+  const eligible = extractEligibleParagraphsFromPages(testPages);
+  assert.equal(eligible.length, 1);
+  assert.ok(eligible[0].text.includes('soil moisture retention'));
+
+  const drillbit100 = scalePlagiarismHighlightsToPercent(testPages, 100, [
+    { id: '1', similarityPercent: 10, matchedDomain: 'ieee.org', location: 'Page 3', sourceType: 'Publication' },
+    { id: '2', similarityPercent: 5, matchedDomain: 'springer.com', location: 'Page 3', sourceType: 'Internet' },
+  ]);
+  const turnitin100 = scaleTurnitinHighlightsToPercent(testPages, 100, [
+    { id: '1', rank: 1, category: 'Publication', name: 'ieee.org', similarityPercent: 10 },
+    { id: '2', rank: 2, category: 'Internet', name: 'springer.com', similarityPercent: 5 },
+  ]);
+
+  // Exact same eligible word count between DrillBit and Turnitin
+  assert.equal(turnitin100.totalEligibleWords, drillbit100.totalEligibleWords);
+
+  // Neither DrillBit nor Turnitin highlights ANY author block, proposal notice, heading, or reference line even at 100%
+  for (const [label, html, attr] of [
+    ['DrillBit', drillbit100.pages[0].html, 'data-highlight-span="true"'],
+    ['Turnitin', turnitin100.pages[0].html, 'data-turnitin-hl="true"'],
+  ] as const) {
+    assert.equal(html.includes(attr), true, `${label} must highlight real body prose`);
+    const beforeIntro = html.split(/1\. Introduction/i)[0] || '';
+    const afterRefs = html.split(/References<\/h2>/i)[1] || '';
+    assert.equal(beforeIntro.includes(attr), false, `${label} must never highlight author/placeholder/proposal block`);
+    assert.equal(afterRefs.includes(attr), false, `${label} must never highlight References section`);
+  }
+
+  // Turnitin markup keeps badge attached to first word and clears cleanly
+  const clearedTurnitin = clearTurnitinHighlightsInHtml(turnitin100.pages[0].html);
+  assert.equal(clearedTurnitin.includes('turnitin-hl-head'), false);
+  assert.equal(clearedTurnitin.includes('data-turnitin-hl'), false);
+  assert.ok(clearedTurnitin.includes('Student Author'));
+  assert.ok(clearedTurnitin.includes('soil moisture retention'));
 });
 
 test('turnitinAiEngine scales cyan & purple highlights monotonically, handles <20% masking, excludes headings/References, and preserves sanitizer attributes', async () => {
@@ -1243,6 +1340,125 @@ test('turnitinAiEngine scales cyan & purple highlights monotonically, handles <2
   const cleared = clearTurnitinAiHighlightsInHtml(joinedMixed);
   assert.equal(cleared.includes('data-trn-ai-hl'), false);
 });
+
+test('Turnitin AI shares DrillBit AI exclusion rules, stylometric scoring, and real AI classification application', async () => {
+  const {
+    applyRealAiClassificationToTurnitinPages,
+    extractTurnitinAiEligibleSentences,
+    scaleTurnitinAiHighlightsToPercent,
+  } = await import('./turnitinAiEngine');
+  const { autoDetectAiHighlightsOnPages } = await import('./aiReportEngine');
+
+  const mixedPages = [
+    {
+      id: 'p-parity',
+      html: [
+        '<h2 class="doc-h1" style="text-align: center;">SOIL MOISTURE SENSOR STUDY</h2>',
+        '<p class="doc-p" style="text-align: center;"><strong>Lakshmi Syeda Sufiya Mansoor Deeksha S L</strong></p>',
+        '<p class="doc-p">Student Author Faculty Guide [Department / Branch Name] [Institution Name] [City, State, India] [Email Address]</p>',
+        '<p class="doc-p"><em>Dr. R. K. Verma, Department of Electronics, Bengaluru, India, author@university.edu.in</em></p>',
+        '<p class="doc-p">Research proposal; experimental results have not yet been generated.</p>',
+        '<p class="doc-p"><strong>Keywords:</strong> moisture, IoT, irrigation</p>',
+        '<h3 class="doc-h2">1. Introduction</h3>',
+        '<p class="doc-p">Furthermore, it is important to note that this comprehensive analysis plays a pivotal role in modern precision agriculture. Consequently, utilizing a robust and scalable framework facilitates sustainable water management and underscores the paradigm shift across contemporary ecosystems.</p>',
+        '<p class="doc-p">Our bench rig logged 14.2 mV drift at 28 C using two capacitive probes buried 12 cm inside sandy clay plots on Tuesday morning. We recalibrated the ADC offset after rain flooded trench B and broke one connector cable.</p>',
+        '<p class="doc-p">Reference: Smith, J. (2022). Sensor Calibration in Field Plots. IEEE Sensors Journal, 18(4), 102–115.</p>',
+        '<p class="doc-p">Trailing bibliography entry that must never be highlighted under any rule.</p>',
+      ].join('\n'),
+    },
+  ];
+
+  // Both DrillBit AI and Turnitin AI must exclude identical metadata & inline Reference: boundary blocks
+  const drillbitAi = autoDetectAiHighlightsOnPages(mixedPages, 100);
+  const turnitinAi = scaleTurnitinAiHighlightsToPercent(mixedPages, 100, 0, false);
+
+  for (const [label, html, attr] of [
+    ['DrillBit AI', drillbitAi.pages[0].html, 'data-ai-highlight="true"'],
+    ['Turnitin AI', turnitinAi.pages[0].html, 'data-trn-ai-hl='],
+  ] as const) {
+    assert.equal(html.includes(attr), true, `${label} must highlight eligible body prose`);
+    const beforeIntro = html.split(/1\. Introduction/i)[0] || '';
+    const afterRef = html.split(/Reference:/i)[1] || '';
+    assert.equal(beforeIntro.includes(attr), false, `${label} must exclude author, placeholder, email, italic byline, proposal notice, and keywords`);
+    assert.equal(afterRef.includes(attr), false, `${label} must exclude inline Reference: and trailing entries`);
+  }
+
+  // At ~45%, Turnitin AI should prioritize high-AI-likelihood prose over concrete lab-measurement prose (DrillBit AI scoring)
+  const partialTurnitin = scaleTurnitinAiHighlightsToPercent(mixedPages, 45, 0, false);
+  assert.ok(
+    partialTurnitin.pages[0].html.includes('plays a pivotal role') &&
+      partialTurnitin.pages[0].html.includes('data-trn-ai-hl="ai-only"'),
+    'Turnitin AI must prioritize AI-style sentences using DrillBit AI scoring'
+  );
+  const labIdx = partialTurnitin.pages[0].html.indexOf('Our bench rig logged');
+  assert.ok(labIdx > 0);
+  const labSegment = partialTurnitin.pages[0].html.slice(labIdx);
+  assert.equal(labSegment.includes('data-trn-ai-hl='), false, 'Concrete lab prose should remain unhighlighted when AI-style prose fills the quota');
+
+  // Eligible sentence extraction excludes every metadata/heading/reference block
+  const extracted = extractTurnitinAiEligibleSentences(mixedPages);
+  assert.equal(extracted.sentences.length, 4);
+  const joinedExtracted = extracted.sentences.map((s) => s.text).join(' ');
+  assert.equal(joinedExtracted.includes('Student Author'), false);
+  assert.equal(joinedExtracted.includes('[Department / Branch Name]'), false);
+  assert.equal(joinedExtracted.includes('experimental results have not yet been generated'), false);
+  assert.equal(joinedExtracted.includes('author@university.edu.in'), false);
+  assert.equal(joinedExtracted.includes('Sensor Calibration in Field Plots'), false);
+  assert.equal(joinedExtracted.includes('Trailing bibliography entry'), false);
+
+  // Applying real AI sentence classifications updates highlights, percentages, and <20% masking accurately
+  const results = [
+    { id: extracted.sentences[0].id, label: 'ai-only' as const, aiConfidence: 92 },
+    { id: extracted.sentences[1].id, label: 'ai-paraphrased' as const, aiConfidence: 84 },
+    { id: extracted.sentences[2].id, label: 'human' as const, aiConfidence: 12 },
+    { id: extracted.sentences[3].id, label: 'human' as const, aiConfidence: 8 },
+  ];
+  const applied = applyRealAiClassificationToTurnitinPages(
+    mixedPages,
+    extracted.sentences,
+    results,
+    extracted.totalEligibleWords,
+    true
+  );
+  assert.ok(applied.aiOnlyPercent > 0);
+  assert.ok(applied.aiParaphrasedPercent > 0);
+  assert.ok(applied.overallAiPercent >= 20);
+  assert.equal(applied.aiOnlyGroupCount, 1);
+  assert.equal(applied.aiParaphrasedGroupCount, 1);
+  assert.ok(applied.pages[0].html.includes('data-trn-ai-hl="ai-only"'));
+  assert.ok(applied.pages[0].html.includes('data-trn-ai-hl="ai-paraphrased"'));
+  assert.equal(applied.pages[0].html.split(/1\. Introduction/i)[0].includes('data-trn-ai-hl='), false);
+
+  // <20% masking suppresses body highlights while keeping exact real score percentages
+  const lowResults = [
+    { id: extracted.sentences[0].id, label: 'ai-only' as const, aiConfidence: 70 },
+    { id: extracted.sentences[1].id, label: 'human' as const, aiConfidence: 10 },
+    { id: extracted.sentences[2].id, label: 'human' as const, aiConfidence: 5 },
+    { id: extracted.sentences[3].id, label: 'human' as const, aiConfidence: 5 },
+  ];
+  // Use a larger denominator to simulate ~15% overall score
+  const maskedLow = applyRealAiClassificationToTurnitinPages(
+    mixedPages,
+    extracted.sentences,
+    lowResults,
+    extracted.totalEligibleWords * 2,
+    true
+  );
+  assert.ok(maskedLow.overallAiPercent > 0 && maskedLow.overallAiPercent < 20);
+  assert.equal(maskedLow.aiOnlyGroupCount, 0);
+  assert.equal(maskedLow.pages[0].html.includes('data-trn-ai-hl='), false);
+
+  const unmaskedLow = applyRealAiClassificationToTurnitinPages(
+    mixedPages,
+    extracted.sentences,
+    lowResults,
+    extracted.totalEligibleWords * 2,
+    false
+  );
+  assert.equal(unmaskedLow.aiOnlyGroupCount, 1);
+  assert.equal(unmaskedLow.pages[0].html.includes('data-trn-ai-hl="ai-only"'), true);
+});
+
 
 
 

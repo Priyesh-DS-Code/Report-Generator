@@ -12,6 +12,7 @@ import {
   Printer,
   RefreshCw,
   RotateCcw,
+  ScanSearch,
   Sparkles,
   Upload,
 } from 'lucide-react';
@@ -33,6 +34,9 @@ interface TurnitinAiControlsDrawerProps {
   toolMode: TurnitinAiToolMode;
   uploadLoading: boolean;
   uploadError: string | null;
+  aiScanning: boolean;
+  aiNotice: string | null;
+  aiError: string | null;
   pdfExporting: boolean;
   pdfProgress: string | null;
   pdfError: string | null;
@@ -41,6 +45,7 @@ interface TurnitinAiControlsDrawerProps {
   onRefreshTimestamp: () => void;
   onUpdateDetection: (patch: Partial<TurnitinAiDetectionStats>) => void;
   onChangeToolMode: (mode: TurnitinAiToolMode) => void;
+  onScanRealAi: () => void;
   onAutoDetectHighlights: () => void;
   onClearHighlights: () => void;
   onDownloadPdf: () => void;
@@ -55,6 +60,9 @@ export const TurnitinAiControlsDrawer: React.FC<TurnitinAiControlsDrawerProps> =
   toolMode,
   uploadLoading,
   uploadError,
+  aiScanning,
+  aiNotice,
+  aiError,
   pdfExporting,
   pdfProgress,
   pdfError,
@@ -63,6 +71,7 @@ export const TurnitinAiControlsDrawer: React.FC<TurnitinAiControlsDrawerProps> =
   onRefreshTimestamp,
   onUpdateDetection,
   onChangeToolMode,
+  onScanRealAi,
   onAutoDetectHighlights,
   onClearHighlights,
   onDownloadPdf,
@@ -376,17 +385,54 @@ export const TurnitinAiControlsDrawer: React.FC<TurnitinAiControlsDrawerProps> =
           <div className="flex flex-col gap-1.5 pt-1">
             <button
               type="button"
+              onClick={onScanRealAi}
+              disabled={aiScanning || uploadLoading}
+              data-testid="turnitin-ai-scan-real-btn"
+              className="w-full py-2 px-2.5 rounded-md bg-[#0891b2] hover:bg-[#0e7490] disabled:opacity-65 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+            >
+              {aiScanning ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ScanSearch className="w-3.5 h-3.5" />
+              )}
+              <span>{aiScanning ? 'Scanning Real AI...' : 'Scan Real AI'}</span>
+            </button>
+
+            {aiNotice && (
+              <p
+                role="status"
+                data-testid="turnitin-ai-scan-notice"
+                className="text-[10.5px] leading-snug text-[#0e7490] bg-[#ecfeff] border border-[#a5f3fc] rounded-md px-2.5 py-1.5"
+              >
+                {aiNotice}
+              </p>
+            )}
+
+            {aiError && (
+              <p
+                role="alert"
+                data-testid="turnitin-ai-scan-error"
+                className="text-[10.5px] leading-snug text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5"
+              >
+                {aiError}
+              </p>
+            )}
+
+            <button
+              type="button"
               onClick={onAutoDetectHighlights}
-              className="w-full py-2 px-2.5 rounded-md border border-[#1371D4] bg-[#1371D4]/8 hover:bg-[#1371D4]/15 text-[#0E5AA8] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              disabled={aiScanning}
+              className="w-full py-1.5 px-2.5 rounded-md border border-[#1371D4] bg-[#1371D4]/8 hover:bg-[#1371D4]/15 disabled:opacity-60 text-[#0E5AA8] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Re-Apply AI Highlights</span>
+              <span>Re-Apply Rule Highlights</span>
             </button>
 
             <button
               type="button"
               onClick={onClearHighlights}
-              className="w-full py-1 px-2.5 rounded-md text-slate-500 hover:text-slate-800 hover:bg-slate-100 text-[10.5px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+              disabled={aiScanning}
+              className="w-full py-1 px-2.5 rounded-md text-slate-500 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-60 text-[10.5px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
               <span>Clear All Highlights</span>

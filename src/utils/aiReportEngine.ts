@@ -5,7 +5,8 @@ import {
   makeDocPageId,
 } from './docPageEditor';
 import {
-  isReferenceHeadingText,
+  isNonHighlightableParagraph,
+  isReferenceSectionBoundaryText,
   isStandaloneReferenceEntryText,
 } from './highlightEngine';
 
@@ -71,13 +72,7 @@ function stripTagsToPlainText(html: string): string {
  * including inline DrillBit AI lines like "Reference: Abebe, T., & Bekele, G."
  */
 export function isAiReferenceBoundaryLine(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  if (isReferenceHeadingText(trimmed)) return true;
-  if (/^(?:\d+(?:\.\d+)*\.?\s+)?(?:references?|bibliography|works?\s+cited)\s*[:.\-]/i.test(trimmed)) {
-    return true;
-  }
-  return false;
+  return isReferenceSectionBoundaryText(text);
 }
 
 /**
@@ -422,15 +417,35 @@ export function autoDetectAiHighlightsOnPages(
         inReferences = true;
       }
 
+      const isAllBold =
+        /<(strong|b)\b/i.test(innerHtml) &&
+        innerHtml
+          .replace(/<(strong|b)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+          .replace(/<[^>]+>/g, '')
+          .replace(/&nbsp;/gi, ' ')
+          .trim().length === 0;
+      const isAllItalic =
+        /<(em|i)\b/i.test(innerHtml) &&
+        innerHtml
+          .replace(/<(em|i)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+          .replace(/<[^>]+>/g, '')
+          .replace(/&nbsp;/gi, ' ')
+          .trim().length === 0;
+      const isCentered = /text-align\s*:\s*center/i.test(openTag);
+      const isExcludedBlock =
+        inReferences ||
+        /^h[1-6]$/.test(tagName.toLowerCase()) ||
+        /\bdoc-h[1-6]\b/i.test(openTag) ||
+        isNonHighlightableParagraph(plain, { isAllBold, isCentered, isAllItalic }) ||
+        /<(table|figure|img)\b/i.test(innerHtml);
+
       const eligible =
-        !inReferences &&
-        !/^h[1-6]$/.test(tagName.toLowerCase()) &&
+        !isExcludedBlock &&
         plain.length >= 24 &&
         wordCount >= 5 &&
-        !isStandaloneReferenceEntryText(plain) &&
-        !/<(table|figure|img)\b/i.test(innerHtml);
+        !isStandaloneReferenceEntryText(plain);
 
-      if (!inReferences && wordCount > 0) {
+      if (!isExcludedBlock && wordCount > 0) {
         totalEligibleWords += wordCount;
       }
 

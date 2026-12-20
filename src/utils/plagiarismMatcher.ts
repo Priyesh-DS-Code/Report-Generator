@@ -1,9 +1,8 @@
 import type { DocPage, HighlightColor, MatchedSource } from '../types/report';
 import {
   getSourceColorMeta,
-  isHeadingLikeParagraph,
-  isReferenceHeadingText,
-  isStandaloneReferenceEntryText,
+  isNonHighlightableParagraph,
+  isReferenceSectionBoundaryText,
 } from './highlightEngine';
 import { clearHighlightsInHtml, escapeHtml } from './docPageEditor';
 
@@ -288,16 +287,22 @@ export function extractEligibleParagraphsFromPages(pages: DocPage[]): EligiblePa
       const innerHtml = match[3];
       const plainText = stripHtmlEntitiesToPlain(innerHtml);
 
-      if (isReferenceHeadingText(plainText)) {
+      if (isReferenceSectionBoundaryText(plainText)) {
         inReferencesSection = true;
         continue;
       }
       if (inReferencesSection) continue;
       if (/^h[1-6]$/.test(lowerTag) || /\bdoc-h[1-6]\b/i.test(openTag)) continue;
       if (lowerTag !== 'p') continue;
-      if (isHeadingLikeParagraph(plainText, isInnerHtmlAllBold(innerHtml))) continue;
-      if (isAuthorBylineOrCenteredParagraph(openTag, innerHtml)) continue;
-      if (isStandaloneReferenceEntryText(plainText)) continue;
+      if (
+        isNonHighlightableParagraph(plainText, {
+          isAllBold: isInnerHtmlAllBold(innerHtml),
+          isCentered: /text-align\s*:\s*center/i.test(openTag),
+          isAllItalic: isAuthorBylineOrCenteredParagraph('', innerHtml),
+        })
+      ) {
+        continue;
+      }
       if (/<(table|figure|img)\b/i.test(innerHtml)) continue;
       if (plainText.length < 40) continue;
 
@@ -477,7 +482,7 @@ export function applyRealPlagiarismHighlightsToPages(
         const lowerTag = tagName.toLowerCase();
         const plainText = stripHtmlEntitiesToPlain(innerHtml);
 
-        if (isReferenceHeadingText(plainText)) {
+        if (isReferenceSectionBoundaryText(plainText)) {
           inReferencesSection = true;
           return fullMatch;
         }
@@ -490,13 +495,13 @@ export function applyRealPlagiarismHighlightsToPages(
         if (lowerTag !== 'p') {
           return fullMatch;
         }
-        if (isHeadingLikeParagraph(plainText, isInnerHtmlAllBold(innerHtml))) {
-          return fullMatch;
-        }
-        if (isAuthorBylineOrCenteredParagraph(openTag, innerHtml)) {
-          return fullMatch;
-        }
-        if (isStandaloneReferenceEntryText(plainText)) {
+        if (
+          isNonHighlightableParagraph(plainText, {
+            isAllBold: isInnerHtmlAllBold(innerHtml),
+            isCentered: /text-align\s*:\s*center/i.test(openTag),
+            isAllItalic: isAuthorBylineOrCenteredParagraph('', innerHtml),
+          })
+        ) {
           return fullMatch;
         }
         if (/<(table|figure|img)\b/i.test(innerHtml)) {
