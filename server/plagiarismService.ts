@@ -73,7 +73,7 @@ function mapPublisherToDomain(publisher: string | undefined): string {
   return '';
 }
 
-async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 7000): Promise<T | null> {
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 5500): Promise<T | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -116,12 +116,13 @@ async function searchOpenAlex(query: string, page = 1, perPage = 25): Promise<Re
     `&page=${page}&per-page=${perPage}` +
     `&select=title,primary_location,locations,abstract_inverted_index`;
 
-  const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(apiUrl, 7500);
+  const data = await fetchJsonWithTimeout<{ results?: OpenAlexWork[] }>(apiUrl, 5500);
   const works = Array.isArray(data?.results) ? data.results : [];
   const results: RetrievedWebSource[] = [];
 
   for (const work of works) {
     const title = String(work.title || '').replace(/\s+/g, ' ').trim();
+    if (isJunkSupplementaryTitle(title)) continue;
     const abstractText = reconstructOpenAlexAbstract(work.abstract_inverted_index);
     const locations = [work.primary_location, ...(work.locations || [])].filter(
       (loc): loc is OpenAlexLocation => Boolean(loc)
@@ -190,12 +191,13 @@ async function searchCrossref(query: string, rows = 20, offset = 0): Promise<Ret
     `https://api.crossref.org/works?query=${encodeURIComponent(cleanQuery)}` +
     `&rows=${rows}&offset=${offset}&select=title,URL,publisher,abstract,link`;
 
-  const data = await fetchJsonWithTimeout<{ message?: { items?: CrossrefItem[] } }>(apiUrl, 7500);
+  const data = await fetchJsonWithTimeout<{ message?: { items?: CrossrefItem[] } }>(apiUrl, 5500);
   const items = Array.isArray(data?.message?.items) ? data.message.items : [];
   const results: RetrievedWebSource[] = [];
 
   for (const item of items) {
     const title = Array.isArray(item.title) ? String(item.title[0] || '').trim() : '';
+    if (isJunkSupplementaryTitle(title)) continue;
     const abstractText = stripXmlSnippet(item.abstract);
 
     // Prefer direct publisher link URLs over doi.org redirects
@@ -269,21 +271,85 @@ async function searchWikipedia(query: string): Promise<RetrievedWebSource[]> {
   ];
 }
 
+const GENERIC_TITLE_TOKENS = new Set([
+  'paper',
+  'rewive',
+  'review',
+  'document',
+  'report',
+  'thesis',
+  'dissertation',
+  'assignment',
+  'manuscript',
+  'article',
+  'final',
+  'draft',
+  'copy',
+  'file',
+  'untitled',
+  'sample',
+  'updated',
+  'edited',
+  'submission',
+  'version',
+  'new',
+  'doc',
+  'docx',
+  'pdf',
+]);
+
+function isJunkSupplementaryTitle(title: string): boolean {
+  const t = String(title || '').trim();
+  if (!t) return true;
+  if (/\.(docx?|pdf|xlsx?|pptx?|zip|csv|txt)\b/i.test(t)) return true;
+  if (/^(?:supplementary|supporting)\s+(?:information|material|materials|data|file|files|document|table|tables|figure|figures)/i.test(t)) {
+    return true;
+  }
+  if (/^supp\d*[-_\s]/i.test(t)) return true;
+  if (/^final version of paper/i.test(t)) return true;
+  return false;
+}
+
+function cleanDocumentTitleForQuery(rawTitle: string): string {
+  const withoutExt = String(rawTitle || '')
+    .replace(/\.(docx?|pdf|rtf|txt|odt)$/i, '')
+    .replace(/[_+]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!withoutExt) return '';
+
+  const words = withoutExt
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, ''))
+    .filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !/^v\d+$/i.test(w));
+
+  const meaningful = words.filter((w) => !GENERIC_TITLE_TOKENS.has(w));
+  if (meaningful.length < 3) return '';
+  return withoutExt.slice(0, 140);
+}
+
 function buildSearchQueries(title: string, paragraphs: string[]): string[] {
   const queries: string[] = [];
-  const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim();
+  const cleanTitle = cleanDocumentTitleForQuery(title);
   const keywords = extractTopicKeywords(cleanTitle, paragraphs, 14);
 
   if (cleanTitle.length >= 12) {
-    queries.push(cleanTitle.slice(0, 140));
+    queries.push(cleanTitle);
   }
   if (keywords.length >= 4) {
     queries.push(keywords.slice(0, 6).join(' '));
   }
   if (keywords.length >= 8) {
-    queries.push(keywords.slice(4, 11).join(' '));
+    queries.push(keywords.slice(3, 10).join(' '));
   }
-  // Pick a distinctive technical body sentence query for deeper topic diversity
+  // Pick distinctive technical body sentences for deeper topic diversity
+  if (paragraphs.length >= 1) {
+    const firstParaKeywords = extractTopicKeywords('', [paragraphs[0]], 6);
+    if (firstParaKeywords.length >= 3) {
+      queries.push(firstParaKeywords.join(' '));
+    }
+  }
   if (paragraphs.length >= 2) {
     const midPara = paragraphs[Math.min(paragraphs.length - 1, Math.floor(paragraphs.length / 2))];
     const paraKeywords = extractTopicKeywords('', [midPara], 6);

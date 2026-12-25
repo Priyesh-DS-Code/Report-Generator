@@ -890,7 +890,7 @@ export function rankAndMatchRealSources(
 
     const matchedPhrases: string[] = [];
     let similarityPercent = 1;
-    if (match && match.score >= 4) {
+    if (match && match.score >= 6) {
       matchedPhrases.push(match.phrase);
       const existingSpans = usedSpansByPara.get(match.paragraphIndex) ?? [];
       existingSpans.push({ start: match.start, end: match.end });

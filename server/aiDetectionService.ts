@@ -33,8 +33,9 @@ export interface RealAiDetectionResponse {
   analyzedCount: number;
 }
 
-const DETECTION_MODEL = 'gemini-helium';
-const BATCH_SIZE = 35;
+const DETECTION_MODEL = 'gemini-3.5-flash-lite';
+const BATCH_SIZE = 30;
+const MAX_CONCURRENT_BATCHES = 3;
 
 const RESPONSE_SCHEMA = {
   type: 'object',
@@ -118,7 +119,7 @@ async function classifyBatch(
       model: DETECTION_MODEL,
       store: false,
       generation_config: {
-        thinking_level: 'low',
+        thinking_level: 'minimal',
       },
       system_instruction: SYSTEM_INSTRUCTION,
       input,
@@ -177,8 +178,10 @@ async function classifyBatch(
     seen.add(id);
 
     const rawConf = Number(rec.aiConfidence);
-    const aiConfidence = Number.isFinite(rawConf)
-      ? Math.max(0, Math.min(100, Math.round(rawConf)))
+    const scaledConf =
+      Number.isFinite(rawConf) && rawConf > 0 && rawConf <= 1 ? rawConf * 100 : rawConf;
+    const aiConfidence = Number.isFinite(scaledConf)
+      ? Math.max(0, Math.min(100, Math.round(scaledConf)))
       : 0;
 
     results.push({
@@ -214,9 +217,14 @@ export async function analyzeRealAiWriting(params: {
   }
 
   const allResults: AiDetectionSentenceResult[] = [];
-  for (const batch of batches) {
-    const batchResults = await classifyBatch(ai, params.title, batch);
-    allResults.push(...batchResults);
+  for (let i = 0; i < batches.length; i += MAX_CONCURRENT_BATCHES) {
+    const chunk = batches.slice(i, i + MAX_CONCURRENT_BATCHES);
+    const chunkResults = await Promise.all(
+      chunk.map((batch) => classifyBatch(ai, params.title, batch))
+    );
+    for (const batchResults of chunkResults) {
+      allResults.push(...batchResults);
+    }
   }
 
   const resultMap = new Map<string, AiDetectionSentenceResult>();
