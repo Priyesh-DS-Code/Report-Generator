@@ -6,6 +6,8 @@ import type {
 } from '../types/turnitin';
 import { countWordsFromHtml, escapeHtml } from './docPageEditor';
 import {
+  HTML_LEAF_BLOCK_REGEX,
+  htmlFragmentContainsReferenceBoundary,
   isNonHighlightableParagraph,
   isReferenceSectionBoundaryText,
 } from './highlightEngine';
@@ -278,6 +280,149 @@ export function clearTurnitinHighlightsInHtml(html: string): string {
   return next;
 }
 
+function findMatchingClosingSpanEnd(html: string, contentStart: number): { contentEnd: number; fullEnd: number } | null {
+  const tagRe = /<\/?span\b[^>]*>/gi;
+  tagRe.lastIndex = contentStart;
+  let depth = 1;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(html)) !== null) {
+    if (m[0].startsWith('</')) {
+      depth -= 1;
+      if (depth === 0) {
+        return { contentEnd: m.index, fullEnd: m.index + m[0].length };
+      }
+    } else {
+      depth += 1;
+    }
+  }
+  return null;
+}
+
+function stripTurnitinLeadingBadgeFromInnerHtml(innerHtml: string): string {
+  const withoutAnchor = innerHtml
+    .replace(
+      /<span[^>]*class="[^"]*turnitin-gutter-anchor[^"]*"[^>]*>(?:<span[^>]*>[\s\S]*?<\/span>|[\s\S])*?<\/span>/gi,
+      ''
+    )
+    .replace(/<sup[^>]*class="[^"]*source-sup[^"]*"[^>]*>[\s\S]*?<\/sup>/gi, '');
+  // Unwrap turnitin-hl-head so the merged trailing text flows seamlessly inline
+  return withoutAnchor.replace(
+    /<span[^>]*class="[^"]*turnitin-hl-head[^"]*"[^>]*>([\s\S]*?)<\/span>/gi,
+    '$1'
+  );
+}
+
+/**
+ * Merges consecutive Turnitin highlight spans that share the exact same `data-source-index`
+ * and are separated only by whitespace (e.g. a single space `" "` or `&nbsp;`), keeping a
+ * single `[N]` gutter badge and continuous highlight background with no split seam.
+ */
+export function mergeAdjacentSameSourceTurnitinSpansInHtml(html: string): string {
+  if (!html || !html.includes('data-turnitin-hl="true"')) return html;
+
+  const openSpanRe = /<span\b[^>]*data-turnitin-hl="true"[^>]*>/gi;
+  const leadingSpanAtRe = /^<span\b[^>]*data-turnitin-hl="true"[^>]*>/i;
+  const sourceIndexAttrRe = /data-source-index="(\d+)"/i;
+  const whitespaceOnlyGapRe = /^(?:\s|&nbsp;)*$/i;
+
+  let cursor = 0;
+  let out = '';
+  let changed = false;
+
+  while (cursor < html.length) {
+    openSpanRe.lastIndex = cursor;
+    const match = openSpanRe.exec(html);
+    if (!match) {
+      out += html.slice(cursor);
+      break;
+    }
+
+    const firstStart = match.index;
+    const firstOpenTag = match[0];
+    const firstBounds = findMatchingClosingSpanEnd(html, firstStart + firstOpenTag.length);
+    if (!firstBounds) {
+      out += html.slice(cursor);
+      break;
+    }
+
+    const firstRankMatch = firstOpenTag.match(sourceIndexAttrRe);
+    const firstRank = firstRankMatch ? Number(firstRankMatch[1]) : NaN;
+    let combinedInner = html.slice(firstStart + firstOpenTag.length, firstBounds.contentEnd);
+    let scanPos = firstBounds.fullEnd;
+
+    if (Number.isFinite(firstRank)) {
+      while (scanPos < html.length) {
+        const nextOpenRel = html.slice(scanPos).search(/<span\b[^>]*data-turnitin-hl="true"[^>]*>/i);
+        if (nextOpenRel === -1) break;
+        const gap = html.slice(scanPos, scanPos + nextOpenRel);
+        if (!whitespaceOnlyGapRe.test(gap)) break;
+
+        const nextStart = scanPos + nextOpenRel;
+        const nextOpenMatch = html.slice(nextStart).match(leadingSpanAtRe);
+        if (!nextOpenMatch) break;
+        const nextOpenTag = nextOpenMatch[0];
+        const nextRankMatch = nextOpenTag.match(sourceIndexAttrRe);
+        const nextRank = nextRankMatch ? Number(nextRankMatch[1]) : NaN;
+        if (nextRank !== firstRank) break;
+
+        const nextBounds = findMatchingClosingSpanEnd(html, nextStart + nextOpenTag.length);
+        if (!nextBounds) break;
+
+        const nextInner = html.slice(nextStart + nextOpenTag.length, nextBounds.contentEnd);
+        combinedInner += `${gap}${stripTurnitinLeadingBadgeFromInnerHtml(nextInner)}`;
+        scanPos = nextBounds.fullEnd;
+        changed = true;
+      }
+    }
+
+    out += html.slice(cursor, firstStart);
+    out += `${firstOpenTag}${combinedInner}</span>`;
+    cursor = scanPos;
+  }
+
+  return changed ? out : html;
+}
+
+/**
+ * Strips all Turnitin highlight spans and gutter badges starting from the first
+ * References / Bibliography heading (or inline boundary) through the end of the document.
+ */
+export function stripTurnitinHighlightsInReferencesAndBelow(pages: DocPage[]): {
+  pages: DocPage[];
+  stripped: boolean;
+} {
+  let inReferencesSection = false;
+  let stripped = false;
+  const leafRegex = new RegExp(HTML_LEAF_BLOCK_REGEX.source, 'gi');
+
+  const nextPages = pages.map((page) => {
+    if (inReferencesSection) {
+      const cleaned = clearTurnitinHighlightsInHtml(page.html);
+      if (cleaned !== page.html) stripped = true;
+      return cleaned === page.html ? page : { ...page, html: cleaned };
+    }
+
+    const updatedHtml = page.html.replace(
+      leafRegex,
+      (fullMatch, _openTag: string, _tagName: string, innerHtml: string) => {
+        if (!inReferencesSection && htmlFragmentContainsReferenceBoundary(innerHtml)) {
+          inReferencesSection = true;
+        }
+        if (inReferencesSection) {
+          const cleaned = clearTurnitinHighlightsInHtml(fullMatch);
+          if (cleaned !== fullMatch) stripped = true;
+          return cleaned;
+        }
+        return fullMatch;
+      }
+    );
+
+    return updatedHtml === page.html ? page : { ...page, html: updatedHtml };
+  });
+
+  return { pages: nextPages, stripped };
+}
+
 /**
  * Counts words and characters across Turnitin document body pages (excluding gutter badges)
  * and includes front overview pages (Cover + Overview + Top Sources).
@@ -416,17 +561,30 @@ function renderTurnitinParagraphHtml(
   ranges: HighlightCharRange[]
 ): string {
   const sorted = [...ranges].sort((a, b) => a.start - b.start);
-  const nonOverlapping: HighlightCharRange[] = [];
+  const merged: HighlightCharRange[] = [];
   for (const r of sorted) {
-    const prev = nonOverlapping[nonOverlapping.length - 1];
-    if (prev && r.start < prev.end) continue;
-    nonOverlapping.push(r);
+    const prev = merged[merged.length - 1];
+    if (prev) {
+      if (r.start <= prev.end) {
+        // Overlapping or immediately touching
+        if (r.sourceRank === prev.sourceRank) {
+          prev.end = Math.max(prev.end, r.end);
+        }
+        continue;
+      }
+      // Same source separated only by whitespace (e.g. a single space " ") → merge into one authentic highlight
+      if (r.sourceRank === prev.sourceRank && /^\s*$/.test(plainText.slice(prev.end, r.start))) {
+        prev.end = Math.max(prev.end, r.end);
+        continue;
+      }
+    }
+    merged.push({ ...r });
   }
 
   let cursor = 0;
   let out = '';
 
-  for (const range of nonOverlapping) {
+  for (const range of merged) {
     let start = Math.max(cursor, range.start);
     let end = Math.min(plainText.length, range.end);
 
@@ -473,19 +631,19 @@ export function applyTurnitinHighlightsToPages(
     const reportPageNumber = pageIndex + 4;
 
     const updatedHtml = workingHtml.replace(
-      /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi,
+      new RegExp(HTML_LEAF_BLOCK_REGEX.source, 'gi'),
       (fullMatch, openTag: string, tagName: string, innerHtml: string, closeTag: string) => {
         const lowerTag = tagName.toLowerCase();
         const plainText = stripTurnitinHtmlToPlainSingleLine(innerHtml);
 
-        if (isReferenceSectionBoundaryText(plainText)) {
+        if (htmlFragmentContainsReferenceBoundary(innerHtml) || isReferenceSectionBoundaryText(plainText)) {
           inReferencesSection = true;
-          return fullMatch;
+          return clearTurnitinHighlightsInHtml(fullMatch);
         }
+        if (inReferencesSection) return clearTurnitinHighlightsInHtml(fullMatch);
         if (/^h[1-6]$/.test(lowerTag) || /\bdoc-h[1-6]\b/i.test(openTag)) {
           return fullMatch;
         }
-        if (inReferencesSection) return fullMatch;
         if (lowerTag !== 'p') return fullMatch;
         if (
           isNonHighlightableParagraph(plainText, {
@@ -497,7 +655,9 @@ export function applyTurnitinHighlightsToPages(
           return fullMatch;
         }
         if (/<(table|figure|img)\b/i.test(innerHtml)) return fullMatch;
-        if (preserveExisting && /data-turnitin-hl="true"/i.test(innerHtml)) return fullMatch;
+        if (preserveExisting && /data-turnitin-hl="true"/i.test(innerHtml)) {
+          return mergeAdjacentSameSourceTurnitinSpansInHtml(fullMatch);
+        }
 
         const ranges: HighlightCharRange[] = [];
         for (const item of matches) {
@@ -616,7 +776,7 @@ export function scaleTurnitinHighlightsToPercent(
   let currentSectionIndex = 0;
 
   cleanedPages.forEach((page, pageIndex) => {
-    const blockRegex = /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi;
+    const blockRegex = new RegExp(HTML_LEAF_BLOCK_REGEX.source, 'gi');
     let match: RegExpExecArray | null;
     let blockIndex = 0;
 
@@ -628,7 +788,7 @@ export function scaleTurnitinHighlightsToPercent(
       const currentBlockIdx = blockIndex;
       blockIndex += 1;
 
-      if (isReferenceSectionBoundaryText(plainText)) {
+      if (htmlFragmentContainsReferenceBoundary(innerHtml) || isReferenceSectionBoundaryText(plainText)) {
         inReferencesSection = true;
         continue;
       }
@@ -955,17 +1115,29 @@ export function scaleTurnitinHighlightsToPercent(
     highlightedWords += added;
   }
 
+  let renderInReferences = false;
+  let mergedMatchGroupCount = 0;
   const updatedPages: DocPage[] = cleanedPages.map((page, pageIndex) => {
     let blockIndex = 0;
     const updatedHtml = page.html.replace(
-      /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi,
+      new RegExp(HTML_LEAF_BLOCK_REGEX.source, 'gi'),
       (fullMatch, openTag: string, _tagName: string, innerHtml: string, closeTag: string) => {
         const currentBlockIdx = blockIndex;
         blockIndex += 1;
+        if (htmlFragmentContainsReferenceBoundary(innerHtml)) {
+          renderInReferences = true;
+          return fullMatch;
+        }
+        if (renderInReferences) return fullMatch;
         const ranges = rangesByBlockKey.get(`${pageIndex}:${currentBlockIdx}`);
         if (!ranges || ranges.length === 0) return fullMatch;
         const plainText = stripTurnitinHtmlToPlainSingleLine(innerHtml);
-        return `${openTag}${renderTurnitinParagraphHtml(plainText, ranges)}${closeTag}`;
+        const rendered = mergeAdjacentSameSourceTurnitinSpansInHtml(
+          renderTurnitinParagraphHtml(plainText, ranges)
+        );
+        const spanMatches = rendered.match(/data-turnitin-hl="true"/g);
+        mergedMatchGroupCount += spanMatches ? spanMatches.length : 0;
+        return `${openTag}${rendered}${closeTag}`;
       }
     );
     return { ...page, html: updatedHtml };
@@ -975,6 +1147,6 @@ export function scaleTurnitinHighlightsToPercent(
     pages: updatedPages,
     highlightedWords,
     totalEligibleWords,
-    matchGroupCount,
+    matchGroupCount: mergedMatchGroupCount || matchGroupCount,
   };
 }

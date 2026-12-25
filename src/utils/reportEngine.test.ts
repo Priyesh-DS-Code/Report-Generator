@@ -1789,6 +1789,262 @@ test('qrBlobHelpers validate submission IDs, sanitize PDF filenames, and build d
   assert.equal(getQrStatePathname('5628042'), 'qr-reports/5628042/state.json');
 });
 
+test('Turnitin Plagiarism and Turnitin AI never highlight References or anything below across all heading variants, nested divs, <br> breaks, and subsequent pages', async () => {
+  const {
+    isReferenceHeadingText,
+    isReferenceSectionBoundaryText,
+    htmlFragmentContainsReferenceBoundary,
+  } = await import('./highlightEngine');
+  const {
+    scaleTurnitinHighlightsToPercent,
+    applyTurnitinHighlightsToPages,
+    stripTurnitinHighlightsInReferencesAndBelow,
+  } = await import('./turnitinEngine');
+  const {
+    scaleTurnitinAiHighlightsToPercent,
+    extractTurnitinAiEligibleSentences,
+    applyRealAiClassificationToTurnitinPages,
+    stripTurnitinAiHighlightsInReferencesAndBelow,
+  } = await import('./turnitinAiEngine');
+  const { extractEligibleParagraphsFromPages } = await import('./plagiarismMatcher');
+
+  // Heading variants must match
+  for (const h of [
+    'References',
+    'CHAPTER 5: REFERENCES',
+    'Section 7: References',
+    'REFERENCES.',
+    '• References',
+    '[References]',
+    'References and Sources',
+    'Web References',
+    'Sources Cited',
+    'Further Reading',
+    'Sources',
+    '\u200BReferences\u200B',
+    'References (APA 7th)',
+    'References — IEEE',
+  ]) {
+    assert.equal(isReferenceHeadingText(h), true, `Expected reference heading match for: ${h}`);
+  }
+
+  // Normal prose mentioning "references" or "sources" must NOT false-trigger
+  assert.equal(
+    isReferenceHeadingText('References to prior studies demonstrate significant accuracy gains.'),
+    false
+  );
+  assert.equal(
+    isReferenceHeadingText('Sources of variability include temperature and humidity fluctuations.'),
+    false
+  );
+
+  // <br> and inline [1] boundaries must match
+  assert.equal(
+    isReferenceSectionBoundaryText('References\n[1] Smith, J. (2022). Sample study.'),
+    true
+  );
+  assert.equal(
+    isReferenceSectionBoundaryText('References [1] Smith, J. (2022). Sample study.'),
+    true
+  );
+  assert.equal(
+    htmlFragmentContainsReferenceBoundary(
+      '<p class="doc-p"><strong>References</strong><br />Continuation prose sentence after references.</p>'
+    ),
+    true
+  );
+  assert.equal(
+    htmlFragmentContainsReferenceBoundary(
+      '<div><p class="doc-p">Normal body text.</p><h3>References</h3><p class="doc-p">Entry one.</p></div>'
+    ),
+    true
+  );
+
+  const bodyBeforeRef =
+    'This introductory paragraph presents our experimental methodology and empirical observations measured across twelve continuous growing seasons in controlled greenhouse plots.';
+  const belowRefSamePage =
+    'Trailing citation continuation written as a full prose paragraph that looks eligible by length and style but sits beneath the references heading and must never be highlighted.';
+  const belowRefNextPage =
+    'Appendix summary note placed on a later page after the references section that discusses supplementary calibration logs and must never be highlighted under any condition.';
+
+  const pages = [
+    {
+      id: 't-p1',
+      html: [
+        `<div><p class="doc-p">${bodyBeforeRef}</p>`,
+        '<h3>CHAPTER 6: REFERENCES</h3>',
+        `<p class="doc-p">${belowRefSamePage}</p></div>`,
+      ].join('\n'),
+    },
+    {
+      id: 't-p2',
+      html: `<p class="doc-p">${belowRefNextPage}</p>`,
+    },
+  ];
+
+  // 1. Plagiarism paragraph extractor skips References and everything below (nested div + next page)
+  const extractedPlag = extractEligibleParagraphsFromPages(pages);
+  assert.equal(extractedPlag.length, 1);
+  assert.equal(extractedPlag[0].text.includes('experimental methodology'), true);
+  assert.equal(extractedPlag.some((p) => p.text.includes('Trailing citation')), false);
+  assert.equal(extractedPlag.some((p) => p.text.includes('Appendix summary note')), false);
+
+  // 2. Turnitin Plagiarism 100% scaling highlights body ONLY and ZERO below References
+  const plagSources = [
+    { id: 's1', rank: 1, category: 'Internet' as const, name: 'example.com', similarityPercent: 100 },
+  ];
+  const scaledPlag = scaleTurnitinHighlightsToPercent(pages, 100, plagSources);
+  assert.equal(scaledPlag.pages[0].html.includes('data-turnitin-hl="true"'), true);
+  const afterRefStart = scaledPlag.pages[0].html.indexOf('CHAPTER 6: REFERENCES');
+  assert.ok(afterRefStart > 0);
+  assert.equal(scaledPlag.pages[0].html.slice(afterRefStart).includes('data-turnitin-hl="true"'), false);
+  assert.equal(scaledPlag.pages[1].html.includes('data-turnitin-hl="true"'), false);
+
+  // 3. applyTurnitinHighlightsToPages with preserveExisting=true STRIPS illegal highlights at/below References
+  const preHighlightedPlag = [
+    {
+      id: 'pre-1',
+      html: [
+        `<p class="doc-p"><span class="turnitin-hl turnitin-hl-c1" data-turnitin-hl="true" data-source-index="1">Body highlight kept</span> ${bodyBeforeRef}</p>`,
+        '<p class="doc-p"><strong>References</strong><br /><span class="turnitin-hl turnitin-hl-c1" data-turnitin-hl="true" data-source-index="1">Must strip</span></p>',
+        `<p class="doc-p"><span class="turnitin-hl turnitin-hl-c2" data-turnitin-hl="true" data-source-index="2">${belowRefSamePage}</span></p>`,
+      ].join('\n'),
+    },
+    {
+      id: 'pre-2',
+      html: `<p class="doc-p"><span class="turnitin-hl turnitin-hl-c3" data-turnitin-hl="true" data-source-index="3">${belowRefNextPage}</span></p>`,
+    },
+  ];
+  const appliedPlag = applyTurnitinHighlightsToPages(
+    preHighlightedPlag,
+    [{ phrase: 'Appendix summary note placed on a later page', sourceRank: 1 }],
+    2,
+    true
+  );
+  assert.equal(appliedPlag.pages[0].html.includes('data-turnitin-hl="true" data-source-index="1">Body highlight kept'), true);
+  const preRefIdx = appliedPlag.pages[0].html.indexOf('References');
+  assert.equal(appliedPlag.pages[0].html.slice(preRefIdx).includes('data-turnitin-hl="true"'), false);
+  assert.equal(appliedPlag.pages[1].html.includes('data-turnitin-hl="true"'), false);
+
+  const strippedPlag = stripTurnitinHighlightsInReferencesAndBelow(preHighlightedPlag);
+  assert.equal(strippedPlag.stripped, true);
+  assert.equal(strippedPlag.pages[0].html.includes('Body highlight kept'), true);
+  assert.equal(strippedPlag.pages[0].html.includes('data-turnitin-hl="true" data-source-index="1">Body highlight kept'), true);
+  assert.equal(strippedPlag.pages[1].html.includes('data-turnitin-hl="true"'), false);
+
+  // 4. Turnitin AI 100% (60% cyan + 40% purple) highlights body ONLY and ZERO below References
+  const scaledAi = scaleTurnitinAiHighlightsToPercent(pages, 60, 40, false);
+  const aiRefIdx = scaledAi.pages[0].html.indexOf('CHAPTER 6: REFERENCES');
+  assert.ok(aiRefIdx > 0);
+  assert.equal(scaledAi.pages[0].html.slice(0, aiRefIdx).includes('data-trn-ai-hl='), true);
+  assert.equal(scaledAi.pages[0].html.slice(aiRefIdx).includes('data-trn-ai-hl='), false);
+  assert.equal(scaledAi.pages[1].html.includes('data-trn-ai-hl='), false);
+
+  // 5. Turnitin AI eligible sentence extraction skips References and everything below
+  const aiEligible = extractTurnitinAiEligibleSentences(pages);
+  assert.ok(aiEligible.sentences.length >= 1);
+  assert.equal(aiEligible.sentences.some((s) => s.text.includes('Trailing citation')), false);
+  assert.equal(aiEligible.sentences.some((s) => s.text.includes('Appendix summary note')), false);
+
+  // 6. applyRealAiClassificationToTurnitinPages refuses to highlight stale entries below References
+  const forcedBelowRef = applyRealAiClassificationToTurnitinPages(
+    pages,
+    [
+      {
+        id: 'stale-ref',
+        pageIndex: 1,
+        blockIndex: 0,
+        start: 0,
+        end: belowRefNextPage.length,
+        wordCount: 25,
+        text: belowRefNextPage,
+      },
+    ],
+    [{ id: 'stale-ref', label: 'ai-only', aiConfidence: 0.99 }],
+    50,
+    false
+  );
+  assert.equal(forcedBelowRef.pages[1].html.includes('data-trn-ai-hl='), false);
+  assert.equal(forcedBelowRef.overallAiPercent, 0);
+
+  // 7. stripTurnitinAiHighlightsInReferencesAndBelow clears cyan/purple at/below References only
+  const preHighlightedAi = [
+    {
+      id: 'ai-pre-1',
+      html: [
+        `<p class="doc-p"><span class="turnitin-ai-hl turnitin-ai-cyan" data-trn-ai-hl="ai-only">Body AI kept</span> ${bodyBeforeRef}</p>`,
+        '<p class="doc-p"><strong>References</strong><br /><span class="turnitin-ai-hl turnitin-ai-purple" data-trn-ai-hl="ai-paraphrased">Must strip</span></p>',
+      ].join('\n'),
+    },
+    {
+      id: 'ai-pre-2',
+      html: `<p class="doc-p"><span class="turnitin-ai-hl turnitin-ai-cyan" data-trn-ai-hl="ai-only">${belowRefNextPage}</span></p>`,
+    },
+  ];
+  const strippedAi = stripTurnitinAiHighlightsInReferencesAndBelow(preHighlightedAi);
+  assert.equal(strippedAi.stripped, true);
+  assert.equal(strippedAi.pages[0].html.includes('data-trn-ai-hl="ai-only">Body AI kept'), true);
+  assert.equal(strippedAi.pages[0].html.includes('data-trn-ai-hl="ai-paraphrased"'), false);
+  assert.equal(strippedAi.pages[1].html.includes('data-trn-ai-hl='), false);
+});
+
+test('Turnitin Plagiarism merges consecutive same-source highlights separated only by whitespace into one continuous highlight with one badge', async () => {
+  const {
+    buildTurnitinHighlightMarkup,
+    mergeAdjacentSameSourceTurnitinSpansInHtml,
+    countTurnitinHighlightedWords,
+    scaleTurnitinHighlightsToPercent,
+  } = await import('./turnitinEngine');
+
+  // 1. Exact user example: two Source #1 spans separated by a single space merge into one
+  const partA = 'These tablets are placed in the vagina and provide slow release of';
+  const partB = 'the drug in the vagina. These are generally oval or pear-shaped.';
+  const trailing = ' These tablets are mainly used for antibacterial and antiseptic agents.';
+  const splitHtml = `<p class="doc-p">${buildTurnitinHighlightMarkup(partA, 1)} ${buildTurnitinHighlightMarkup(partB, 1)}${trailing}</p>`;
+  const merged = mergeAdjacentSameSourceTurnitinSpansInHtml(splitHtml);
+
+  assert.equal((merged.match(/data-turnitin-hl="true"/g) || []).length, 1);
+  assert.equal((merged.match(/class="turnitin-gutter-anchor"/g) || []).length, 1);
+  assert.equal(
+    countTurnitinHighlightedWords([{ id: 'm1', html: merged }]),
+    `${partA} ${partB}`.split(/\s+/).length
+  );
+  assert.equal(merged.includes('slow release of the drug in the vagina'), true);
+
+  // 2. Three consecutive same-source spans (with space & &nbsp;) merge into one
+  const tripleHtml = `<p class="doc-p">${buildTurnitinHighlightMarkup('Alpha beta', 2)} ${buildTurnitinHighlightMarkup('gamma delta', 2)}&nbsp;${buildTurnitinHighlightMarkup('epsilon zeta', 2)}</p>`;
+  const mergedTriple = mergeAdjacentSameSourceTurnitinSpansInHtml(tripleHtml);
+  assert.equal((mergedTriple.match(/data-turnitin-hl="true"/g) || []).length, 1);
+  assert.equal((mergedTriple.match(/class="turnitin-gutter-anchor"/g) || []).length, 1);
+
+  // 3. Different sources (#1 then #2) separated by a single space stay separate
+  const diffSourcesHtml = `<p class="doc-p">${buildTurnitinHighlightMarkup('First source span', 1)} ${buildTurnitinHighlightMarkup('Second source span', 2)}</p>`;
+  const mergedDiff = mergeAdjacentSameSourceTurnitinSpansInHtml(diffSourcesHtml);
+  assert.equal((mergedDiff.match(/data-turnitin-hl="true"/g) || []).length, 2);
+  assert.equal((mergedDiff.match(/class="turnitin-gutter-anchor"/g) || []).length, 2);
+
+  // 4. Same source separated by an unhighlighted word stays separate
+  const gapWordHtml = `<p class="doc-p">${buildTurnitinHighlightMarkup('First phrase here', 1)} unhighlighted ${buildTurnitinHighlightMarkup('second phrase here', 1)}</p>`;
+  const mergedGapWord = mergeAdjacentSameSourceTurnitinSpansInHtml(gapWordHtml);
+  assert.equal((mergedGapWord.match(/data-turnitin-hl="true"/g) || []).length, 2);
+
+  // 5. Scaling to 100% with one source produces ONE continuous highlight per paragraph
+  const scaled = scaleTurnitinHighlightsToPercent(
+    [
+      {
+        id: 'p-merge',
+        html: `<p class="doc-p">${partA} ${partB}${trailing}</p>`,
+      },
+    ],
+    100,
+    [{ id: 's1', rank: 1, category: 'Internet', name: 'example.com', similarityPercent: 100 }]
+  );
+  assert.equal((scaled.pages[0].html.match(/data-turnitin-hl="true"/g) || []).length, 1);
+  assert.equal((scaled.pages[0].html.match(/class="turnitin-gutter-anchor"/g) || []).length, 1);
+  assert.equal(scaled.matchGroupCount, 1);
+});
+
+
 
 
 

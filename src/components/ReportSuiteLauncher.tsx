@@ -124,11 +124,15 @@ const ProviderHeaderMark: React.FC<{ provider: 'DrillBit' | 'Turnitin' }> = ({ p
 
   return (
     <div className="flex items-center justify-between gap-4 pb-3 border-b border-slate-200">
-      <div className="flex items-center gap-2 h-8" aria-label="Turnitin">
-        <span className="inline-flex items-center justify-center w-7 h-7 rounded-md font-extrabold text-[15px] tracking-tight text-white bg-[#1D4ED8]">
-          t
-        </span>
-        <span className="text-[20px] font-bold tracking-tight text-slate-900">turnitin</span>
+      <div className="flex items-center h-8" aria-label="Turnitin">
+        <img
+          src="/assets/turnitin-logo.png"
+          alt="turnitin"
+          width={615}
+          height={194}
+          draggable={false}
+          className="h-6 w-auto object-contain block select-none"
+        />
       </div>
       <span className="text-xs font-medium text-slate-500 tabular-nums whitespace-nowrap">
         3 Report Options

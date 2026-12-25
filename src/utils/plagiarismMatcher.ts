@@ -1,6 +1,8 @@
 import type { DocPage, HighlightColor, MatchedSource } from '../types/report';
 import {
   getSourceColorMeta,
+  HTML_LEAF_BLOCK_REGEX,
+  htmlFragmentContainsReferenceBoundary,
   isNonHighlightableParagraph,
   isReferenceSectionBoundaryText,
 } from './highlightEngine.js';
@@ -278,7 +280,7 @@ export function extractEligibleParagraphsFromPages(pages: DocPage[]): EligiblePa
 
   pages.forEach((page, pageIndex) => {
     const cleaned = clearHighlightsInHtml(page.html);
-    const blockRegex = /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi;
+    const blockRegex = new RegExp(HTML_LEAF_BLOCK_REGEX.source, 'gi');
     let match: RegExpExecArray | null;
 
     while ((match = blockRegex.exec(cleaned)) !== null) {
@@ -287,7 +289,7 @@ export function extractEligibleParagraphsFromPages(pages: DocPage[]): EligiblePa
       const innerHtml = match[3];
       const plainText = stripHtmlEntitiesToPlain(innerHtml);
 
-      if (isReferenceSectionBoundaryText(plainText)) {
+      if (htmlFragmentContainsReferenceBoundary(innerHtml) || isReferenceSectionBoundaryText(plainText)) {
         inReferencesSection = true;
         continue;
       }

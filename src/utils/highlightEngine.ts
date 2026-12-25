@@ -236,33 +236,88 @@ export function getSourceColorMeta(rankIndexZeroBased: number): HighlightColorMe
 }
 
 /**
+ * Matches innermost document block elements (`h1-h6`, `p`, `div`, `li`, `blockquote`, `td`, `th`)
+ * without letting an outer wrapper `<div>` swallow inner headings such as `<h3>References</h3>`.
+ */
+export const HTML_LEAF_BLOCK_REGEX =
+  /(<(h[1-6]|p|div|li|blockquote|td|th)\b[^>]*>)((?:(?!<\/?(?:h[1-6]|p|div|li|blockquote|table|tr|td|th)\b)[\s\S])*?)(<\/\2>)/gi;
+
+function normalizeReferenceLine(raw: string): string {
+  let cleaned = String(raw || '')
+    .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // Strip leading bullet/section markers (e.g. "• References", "§ 5 References")
+  cleaned = cleaned.replace(/^(?:[•▪◦·*–—\-§]+\s*)+/, '').trim();
+  // Unwrap matching outer brackets/parens like "[References]" or "(References)"
+  if (
+    (cleaned.startsWith('[') && cleaned.endsWith(']')) ||
+    (cleaned.startsWith('(') && cleaned.endsWith(')'))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned;
+}
+
+/**
  * Detects academic Reference / Bibliography section headings (e.g. "References",
- * "5. References", "REFERENCES:", "Bibliography", "Works Cited", "Literature Cited").
+ * "5. References", "CHAPTER 6: REFERENCES", "REFERENCES.", "Bibliography",
+ * "Works Cited", "Literature Cited", "References and Sources", "Web References", "Sources").
  */
 export function isReferenceHeadingText(text: string): boolean {
-  const normalized = text.replace(/\s+/g, ' ').trim();
-  if (!normalized || normalized.length > 95) return false;
-  return /^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)\s*[.):\-–—]?\s*)?(?:selected\s+|list\s+of\s+)?(?:references?(?:\s*(?:&|and|\/)\s*(?:bibliography|notes|citations|further\s+reading))?|bibliography|works?\s+cited|reference\s+list|literature\s+cited|cited\s+literature)(?:\s*\([^)]{1,24}\))?\s*:?\s*$/i.test(
+  const normalized = normalizeReferenceLine(text);
+  if (!normalized || normalized.length > 110) return false;
+  return /^(?:(?:chapter|section|sec\.?)\s+(?:\d+(?:\.\d+)*|[IVXLCDM]+)\s*[.):\-–—]?\s*|(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)\s*[.):\-–—]?\s*))?(?:(?:selected|list\s+of|annotated|primary|key|major|general|web|online|electronic|suggested|further)\s+)?(?:references?(?:\s+(?:cited|list))?(?:\s*(?:&|and|\/)\s*(?:bibliography|notes|citations|sources|appendix|appendices|further\s+reading))?|bibliography|works?\s+cited|reference\s+list|literature\s+cited|cited\s+literature|sources?\s+cited|cited\s+sources|further\s+reading|suggested\s+reading|sources)(?:\s*(?:\([^)]{1,30}\)|[—–\-]\s*[A-Za-z0-9\s]{1,24}))?\s*[:.\-–—]?\s*$/i.test(
     normalized
   );
 }
 
 /**
- * Detects either a standalone Reference / Bibliography heading OR an inline reference
- * section boundary line such as "Reference: Abebe, T., & Bekele, G. (2021)...".
+ * Detects either a standalone Reference / Bibliography heading OR an inline / multi-line
+ * reference section boundary such as:
+ * - "Reference: Abebe, T., & Bekele, G. (2021)..."
+ * - "References\n[1] Smith, J. (2022)..."
+ * - "References [1] Smith, J. (2022)..."
  */
 export function isReferenceSectionBoundaryText(text: string): boolean {
-  const normalized = text.replace(/\s+/g, ' ').trim();
-  if (!normalized) return false;
-  if (isReferenceHeadingText(normalized)) return true;
-  if (
-    /^(?:\d+(?:\.\d+)*\.?\s+)?(?:references?|bibliography|works?\s+cited|literature\s+cited)\s*[:.\-]\s+\S/i.test(
-      normalized
-    )
-  ) {
-    return true;
+  const raw = String(text || '');
+  if (!raw) return false;
+  const lines = raw.split(/\r?\n/);
+  for (const line of lines) {
+    const normalized = normalizeReferenceLine(line);
+    if (!normalized) continue;
+    if (isReferenceHeadingText(normalized)) return true;
+    if (
+      /^(?:(?:chapter|section|sec\.?)\s+(?:\d+(?:\.\d+)*|[IVXLCDM]+)\s*[.):\-–—]?\s*|(?:\d+(?:\.\d+)*|[IVXLCDM]+)\s*[.):\-–—]?\s*)?(?:references?|bibliography|works?\s+cited|literature\s+cited|reference\s+list)\s*(?:[:.\-–—]\s*\S|\[\d{1,3}\]\s+[A-Z])/i.test(
+        normalized
+      )
+    ) {
+      return true;
+    }
   }
   return false;
+}
+
+/**
+ * Checks whether an HTML fragment (a single block, nested wrapper, or full page)
+ * contains a Reference / Bibliography heading or inline boundary, preserving `<br>`
+ * and block element endings as line breaks so `<p>References<br>Entry</p>` is detected.
+ */
+export function htmlFragmentContainsReferenceBoundary(html: string): boolean {
+  if (!html) return false;
+  const plainLines = html
+    .replace(/<span[^>]*class="[^"]*turnitin-gutter-anchor[^"]*"[^>]*>(?:<span[^>]*>[\s\S]*?<\/span>|[\s\S])*?<\/span>/gi, '')
+    .replace(/<sup[^>]*class="[^"]*source-sup[^"]*"[^>]*>[\s\S]*?<\/sup>/gi, '')
+    .replace(/<(br\s*\/?|\/p|\/div|\/h[1-6]|\/li|\/td|\/th|\/tr|\/blockquote)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#39;/gi, "'")
+    .replace(/&quot;/gi, '"');
+  return isReferenceSectionBoundaryText(plainLines);
 }
 
 /**

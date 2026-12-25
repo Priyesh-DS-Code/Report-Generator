@@ -143,6 +143,13 @@ function getBlockPlainTextWithoutBadges(block: HTMLElement): string {
   return (clone.textContent || '').replace(/\s+/g, ' ').trim();
 }
 
+function getBlockPlainTextWithBreaks(block: HTMLElement): string {
+  const clone = block.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll('.turnitin-gutter-anchor, sup.source-sup').forEach((s) => s.remove());
+  clone.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+  return clone.textContent || '';
+}
+
 interface EditableTurnitinPageProps {
   page: DocPage;
   pageIdx: number;
@@ -420,7 +427,8 @@ export const TurnitinBodyPages = React.forwardRef<
 
       for (const block of blocks) {
         const plain = getBlockPlainTextWithoutBadges(block);
-        if (isReferenceSectionBoundaryText(plain)) {
+        const plainWithBreaks = getBlockPlainTextWithBreaks(block);
+        if (isReferenceSectionBoundaryText(plainWithBreaks)) {
           seenRefHeading = true;
         }
 

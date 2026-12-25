@@ -353,7 +353,9 @@ export const TurnitinAiBodyPages = React.forwardRef<
 
       for (const block of blocks) {
         const plain = (block.textContent || '').replace(/\s+/g, ' ').trim();
-        if (isReferenceSectionBoundaryText(plain)) {
+        const clone = block.cloneNode(true) as HTMLElement;
+        clone.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+        if (isReferenceSectionBoundaryText(clone.textContent || '')) {
           seenRefHeading = true;
         }
 

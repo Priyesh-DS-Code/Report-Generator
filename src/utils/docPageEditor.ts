@@ -2,6 +2,7 @@ import type { DocBlock, DocPage, HighlightColor, TextSegment } from '../types/re
 import { paginateBlocks } from './reportMath.js';
 import {
   getSourceColorMeta,
+  htmlFragmentContainsReferenceBoundary,
   isNonHighlightableParagraph,
   isReferenceSectionBoundaryText,
 } from './highlightEngine.js';
@@ -214,15 +215,7 @@ function isInnerHtmlAllBold(innerHtml: string): boolean {
  * Checks whether an editable HTML page contains a References / Bibliography heading block.
  */
 export function htmlContainsReferenceHeading(html: string): boolean {
-  const blockRegex = /<(h[1-6]|p|div|li)\b[^>]*>([\s\S]*?)<\/\1>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = blockRegex.exec(html)) !== null) {
-    const plain = stripHtmlToPlainText(match[2]);
-    if (isReferenceSectionBoundaryText(plain)) {
-      return true;
-    }
-  }
-  return false;
+  return htmlFragmentContainsReferenceBoundary(html);
 }
 
 /**

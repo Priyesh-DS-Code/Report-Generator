@@ -2,6 +2,8 @@ import type { DocBlock, DocPage } from '../types/report';
 import type { TurnitinAiDetectionStats, TurnitinAiHighlightKind } from '../types/turnitinAi';
 import { countWordsFromHtml, escapeHtml, makeDocPageId } from './docPageEditor';
 import {
+  HTML_LEAF_BLOCK_REGEX,
+  htmlFragmentContainsReferenceBoundary,
   isNonHighlightableParagraph,
   isReferenceSectionBoundaryText,
   isStandaloneReferenceEntryText,
@@ -73,6 +75,46 @@ export function clearTurnitinAiHighlightsInHtml(html: string): string {
     if (next === prev) break;
   }
   return next;
+}
+
+/**
+ * Strips all Turnitin AI cyan/purple highlight spans starting from the first
+ * References / Bibliography heading (or inline boundary) through the end of the document.
+ */
+export function stripTurnitinAiHighlightsInReferencesAndBelow(pages: DocPage[]): {
+  pages: DocPage[];
+  stripped: boolean;
+} {
+  let inReferencesSection = false;
+  let stripped = false;
+  const leafRegex = new RegExp(HTML_LEAF_BLOCK_REGEX.source, 'gi');
+
+  const nextPages = pages.map((page) => {
+    if (inReferencesSection) {
+      const cleaned = clearTurnitinAiHighlightsInHtml(page.html);
+      if (cleaned !== page.html) stripped = true;
+      return cleaned === page.html ? page : { ...page, html: cleaned };
+    }
+
+    const updatedHtml = page.html.replace(
+      leafRegex,
+      (fullMatch, _openTag: string, _tagName: string, innerHtml: string) => {
+        if (!inReferencesSection && htmlFragmentContainsReferenceBoundary(innerHtml)) {
+          inReferencesSection = true;
+        }
+        if (inReferencesSection) {
+          const cleaned = clearTurnitinAiHighlightsInHtml(fullMatch);
+          if (cleaned !== fullMatch) stripped = true;
+          return cleaned;
+        }
+        return fullMatch;
+      }
+    );
+
+    return updatedHtml === page.html ? page : { ...page, html: updatedHtml };
+  });
+
+  return { pages: nextPages, stripped };
 }
 
 /**
@@ -329,7 +371,7 @@ export function scaleTurnitinAiHighlightsToPercent(
   let currentSectionIndex = 0;
 
   cleanedPages.forEach((page, pageIndex) => {
-    const blockRegex = /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi;
+    const blockRegex = new RegExp(HTML_LEAF_BLOCK_REGEX.source, 'gi');
     let match: RegExpExecArray | null;
     let blockIndex = 0;
 
@@ -341,7 +383,7 @@ export function scaleTurnitinAiHighlightsToPercent(
       const currentBlockIdx = blockIndex;
       blockIndex += 1;
 
-      if (isReferenceSectionBoundaryText(plainText)) {
+      if (htmlFragmentContainsReferenceBoundary(innerHtml) || isReferenceSectionBoundaryText(plainText)) {
         inReferencesSection = true;
         continue;
       }
@@ -502,13 +544,19 @@ export function scaleTurnitinAiHighlightsToPercent(
   let aiOnlyGroupCount = 0;
   let aiParaphrasedGroupCount = 0;
 
+  let renderInReferences = false;
   const updatedPages: DocPage[] = cleanedPages.map((page, pageIndex) => {
     let blockIndex = 0;
     const updatedHtml = page.html.replace(
-      /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi,
+      new RegExp(HTML_LEAF_BLOCK_REGEX.source, 'gi'),
       (fullMatch, openTag: string, _tag: string, innerHtml: string, closeTag: string) => {
         const currentBlockIdx = blockIndex;
         blockIndex += 1;
+        if (htmlFragmentContainsReferenceBoundary(innerHtml)) {
+          renderInReferences = true;
+          return fullMatch;
+        }
+        if (renderInReferences) return fullMatch;
         const ranges = rangesByBlockKey.get(`${pageIndex}:${currentBlockIdx}`);
         if (!ranges || ranges.length === 0) return fullMatch;
 
@@ -569,7 +617,7 @@ export function extractTurnitinAiEligibleSentences(pages: DocPage[]): {
 
   pages.forEach((page, pageIndex) => {
     const cleanHtml = clearTurnitinAiHighlightsInHtml(page.html);
-    const blockRegex = /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi;
+    const blockRegex = new RegExp(HTML_LEAF_BLOCK_REGEX.source, 'gi');
     let match: RegExpExecArray | null;
     let blockIndex = 0;
 
@@ -581,7 +629,7 @@ export function extractTurnitinAiEligibleSentences(pages: DocPage[]): {
       const currentBlockIdx = blockIndex;
       blockIndex += 1;
 
-      if (isReferenceSectionBoundaryText(plainText)) {
+      if (htmlFragmentContainsReferenceBoundary(innerHtml) || isReferenceSectionBoundaryText(plainText)) {
         inReferencesSection = true;
         continue;
       }
@@ -689,13 +737,22 @@ export function applyRealAiClassificationToTurnitinPages(
   let aiOnlyGroupCount = 0;
   let aiParaphrasedGroupCount = 0;
 
+  let renderInReferences = false;
+  let actualAiOnlyWords = 0;
+  let actualAiParaphrasedWords = 0;
+
   const updatedPages: DocPage[] = cleanedPages.map((page, pageIndex) => {
     let blockIndex = 0;
     const updatedHtml = page.html.replace(
-      /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi,
+      new RegExp(HTML_LEAF_BLOCK_REGEX.source, 'gi'),
       (fullMatch, openTag: string, _tag: string, innerHtml: string, closeTag: string) => {
         const currentBlockIdx = blockIndex;
         blockIndex += 1;
+        if (htmlFragmentContainsReferenceBoundary(innerHtml)) {
+          renderInReferences = true;
+          return fullMatch;
+        }
+        if (renderInReferences) return fullMatch;
         const ranges = rangesByBlockKey.get(`${pageIndex}:${currentBlockIdx}`);
         if (!ranges || ranges.length === 0) return fullMatch;
 
@@ -707,19 +764,34 @@ export function applyRealAiClassificationToTurnitinPages(
         aiOnlyGroupCount += cyanMatches ? cyanMatches.length : 0;
         aiParaphrasedGroupCount += purpleMatches ? purpleMatches.length : 0;
 
+        for (const r of ranges) {
+          const wc = plainText.slice(r.start, r.end).trim().split(/\s+/).filter(Boolean).length;
+          if (r.kind === 'ai-paraphrased') actualAiParaphrasedWords += wc;
+          else actualAiOnlyWords += wc;
+        }
+
         return `${openTag}${rendered}${closeTag}`;
       }
     );
     return { ...page, html: updatedHtml };
   });
 
+  const finalAiOnlyPercent = clampTurnitinAiPercent((actualAiOnlyWords / denom) * 100);
+  const finalAiParaphrasedPercent = clampTurnitinAiPercent(
+    Math.min(100 - finalAiOnlyPercent, (actualAiParaphrasedWords / denom) * 100)
+  );
+  const finalOverallPercent = computeOverallTurnitinAiPercent(
+    finalAiOnlyPercent,
+    finalAiParaphrasedPercent
+  );
+
   return {
     pages: updatedPages,
-    aiOnlyPercent,
-    aiParaphrasedPercent,
-    overallAiPercent,
-    aiOnlyWords,
-    aiParaphrasedWords,
+    aiOnlyPercent: finalAiOnlyPercent,
+    aiParaphrasedPercent: finalAiParaphrasedPercent,
+    overallAiPercent: finalOverallPercent,
+    aiOnlyWords: actualAiOnlyWords,
+    aiParaphrasedWords: actualAiParaphrasedWords,
     aiOnlyGroupCount,
     aiParaphrasedGroupCount,
   };

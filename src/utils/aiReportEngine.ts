@@ -5,6 +5,7 @@ import {
   makeDocPageId,
 } from './docPageEditor';
 import {
+  htmlFragmentContainsReferenceBoundary,
   isNonHighlightableParagraph,
   isReferenceSectionBoundaryText,
   isStandaloneReferenceEntryText,
@@ -84,15 +85,7 @@ export function isAiReferenceBoundaryLine(text: string): boolean {
  * Checks whether an editable DrillBit AI HTML page contains a Reference / Bibliography boundary.
  */
 export function aiHtmlContainsReferenceBoundary(html: string): boolean {
-  const blockRegex = /<(h[1-6]|p|div|li)\b[^>]*>([\s\S]*?)<\/\1>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = blockRegex.exec(html)) !== null) {
-    const plain = stripTagsToPlainText(match[2]).replace(/\s+/g, ' ').trim();
-    if (isAiReferenceBoundaryLine(plain)) {
-      return true;
-    }
-  }
-  return false;
+  return htmlFragmentContainsReferenceBoundary(html);
 }
 
 /**

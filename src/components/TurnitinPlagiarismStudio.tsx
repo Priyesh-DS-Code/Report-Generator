@@ -21,7 +21,9 @@ import {
   formatTurnitinTimestamp,
   generateTurnitinSubmissionId,
   mapSourceTypeToTurnitinCategory,
+  mergeAdjacentSameSourceTurnitinSpansInHtml,
   scaleTurnitinHighlightsToPercent,
+  stripTurnitinHighlightsInReferencesAndBelow,
   syncTurnitinSourcesToBreakdown,
 } from '../utils/turnitinEngine';
 import {
@@ -294,10 +296,19 @@ export const TurnitinPlagiarismStudio: React.FC<TurnitinPlagiarismStudioProps> =
   );
 
   const handleCommitPageHtml = useCallback((pageId: string, html: string) => {
+    const mergedHtml = mergeAdjacentSameSourceTurnitinSpansInHtml(html);
+    const didMerge = mergedHtml !== html;
+    const nextPages = reportRef.current.docPages.map((p) =>
+      p.id === pageId ? { ...p, html: mergedHtml } : p
+    );
+    const sanitized = stripTurnitinHighlightsInReferencesAndBelow(nextPages);
     setReport((prev) => ({
       ...prev,
-      docPages: prev.docPages.map((p) => (p.id === pageId ? { ...p, html } : p)),
+      docPages: sanitized.pages,
     }));
+    if (sanitized.stripped || didMerge) {
+      setDocSyncVersion((v) => v + 1);
+    }
   }, []);
 
   const handleRegenerateId = useCallback(() => {

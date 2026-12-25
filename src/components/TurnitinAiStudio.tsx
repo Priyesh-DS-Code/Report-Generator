@@ -17,6 +17,7 @@ import {
   countTurnitinAiDocumentMetrics,
   extractTurnitinAiEligibleSentences,
   scaleTurnitinAiHighlightsToPercent,
+  stripTurnitinAiHighlightsInReferencesAndBelow,
   type EligibleAiSentence,
   type RealAiSentenceResult,
 } from '../utils/turnitinAiEngine';
@@ -179,10 +180,15 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
   );
 
   const handleCommitPageHtml = useCallback((pageId: string, html: string) => {
+    const nextPages = reportRef.current.docPages.map((p) => (p.id === pageId ? { ...p, html } : p));
+    const sanitized = stripTurnitinAiHighlightsInReferencesAndBelow(nextPages);
     setReport((prev) => ({
       ...prev,
-      docPages: prev.docPages.map((p) => (p.id === pageId ? { ...p, html } : p)),
+      docPages: sanitized.pages,
     }));
+    if (sanitized.stripped) {
+      setDocSyncVersion((v) => v + 1);
+    }
   }, []);
 
   const handleRegenerateId = useCallback(() => {
