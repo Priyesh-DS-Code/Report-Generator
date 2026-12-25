@@ -13,7 +13,11 @@
       "destination": "/api/$1"
     },
     {
-      "source": "/((?!api/).*)",
+      "source": "/qr/:id/:filename",
+      "destination": "/api/qr-serve?id=:id&filename=:filename"
+    },
+    {
+      "source": "/((?!api/|qr/).*)",
       "destination": "/index.html"
     }
   ]

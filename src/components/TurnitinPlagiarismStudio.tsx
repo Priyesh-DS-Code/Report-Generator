@@ -671,6 +671,7 @@ export const TurnitinPlagiarismStudio: React.FC<TurnitinPlagiarismStudioProps> =
         const rawPages = blocksToDocPages(parsed.blocks).map((p) => ({
           ...p,
           html: clearTurnitinHighlightsInHtml(p.html),
+          ...(parsed.pageOrientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
         }));
         const scaled = scaleTurnitinHighlightsToPercent(
           rawPages,

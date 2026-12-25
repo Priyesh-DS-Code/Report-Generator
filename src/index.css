@@ -30,6 +30,17 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
+  page: drillbit-a4;
+}
+
+.report-sheet.sheet-landscape {
+  width: 297mm;
+  min-height: 210mm;
+  page: drillbit-a4-landscape;
+}
+
+.report-sheet.sheet-landscape .doc-page-editor {
+  min-height: 155mm;
 }
 
 .report-sheet * {
@@ -502,6 +513,8 @@
 
 .pdf-export-mode .report-sheet {
   box-shadow: none !important;
+  --tw-ring-shadow: 0 0 #0000 !important;
+  outline: none !important;
 }
 
 .pdf-export-mode .report-sheet select {
@@ -526,9 +539,29 @@
   background-color: transparent !important;
 }
 
-/* Print / PDF Export Styles */
+/* Print / PDF Export Styles — preserve each studio's paper size & orientation */
 @page {
+  size: auto;
+  margin: 0;
+}
+
+@page drillbit-a4 {
   size: A4 portrait;
+  margin: 0;
+}
+
+@page drillbit-a4-landscape {
+  size: A4 landscape;
+  margin: 0;
+}
+
+@page turnitin-letter {
+  size: letter portrait;
+  margin: 0;
+}
+
+@page turnitin-letter-landscape {
+  size: letter landscape;
   margin: 0;
 }
 
@@ -561,14 +594,20 @@
   .report-sheet {
     width: 210mm !important;
     min-height: 297mm !important;
-    height: 297mm !important;
+    height: auto !important;
     margin: 0 !important;
     padding: 7mm !important;
     box-shadow: none !important;
     border: none !important;
     break-after: page;
     page-break-after: always;
-    overflow: hidden;
+    overflow: visible;
+  }
+
+  .report-sheet.sheet-landscape {
+    width: 297mm !important;
+    min-height: 210mm !important;
+    height: auto !important;
   }
 
   .report-sheet:last-child {
@@ -606,6 +645,17 @@
   font-family: "Noto Sans", "Segoe UI", Arial, Helvetica, sans-serif !important;
   color: #191919;
   justify-content: space-between;
+  page: turnitin-letter;
+}
+
+.report-sheet.turnitin-sheet.sheet-landscape {
+  width: 792pt;
+  min-height: 612pt;
+  page: turnitin-letter-landscape;
+}
+
+.report-sheet.turnitin-sheet.sheet-landscape .turnitin-doc-editor {
+  min-height: 155mm;
 }
 
 .report-sheet.turnitin-sheet.turnitin-sheet-exact {
@@ -924,8 +974,19 @@
   .report-sheet.turnitin-sheet {
     width: 612pt !important;
     min-height: 792pt !important;
-    height: 792pt !important;
+    height: auto !important;
     padding: 24pt 36pt 27.5pt 36pt !important;
+  }
+
+  .report-sheet.turnitin-sheet.sheet-landscape {
+    width: 792pt !important;
+    min-height: 612pt !important;
+    height: auto !important;
+  }
+
+  .report-sheet.turnitin-sheet.turnitin-sheet-exact {
+    height: 792pt !important;
+    overflow: hidden !important;
   }
 }
 

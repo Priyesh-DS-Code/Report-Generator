@@ -86,6 +86,71 @@ export function computePdfImagePlacement(
   };
 }
 
+export interface PdfPageLayout {
+  orientation: 'portrait' | 'landscape';
+  pageWidthMm: number;
+  pageHeightMm: number;
+  placement: { x: number; y: number; widthMm: number; heightMm: number };
+}
+
+/**
+ * Computes exact per-sheet PDF page orientation, physical dimensions (mm), and image placement
+ * without distorting aspect ratio, forcing portrait onto landscape sheets, or shrinking width
+ * into a skinny column when a flowing sheet is taller than nominal A4/Letter height.
+ */
+export function computePdfPageLayout(
+  pixelWidth: number,
+  pixelHeight: number,
+  baseWidthMm = A4_WIDTH_MM,
+  baseHeightMm = A4_HEIGHT_MM
+): PdfPageLayout {
+  const safeW = Math.max(1, pixelWidth);
+  const safeH = Math.max(1, pixelHeight);
+  const isLandscape = safeW > safeH;
+  const orientation: 'portrait' | 'landscape' = isLandscape ? 'landscape' : 'portrait';
+
+  const shortMm = Math.min(baseWidthMm, baseHeightMm);
+  const longMm = Math.max(baseWidthMm, baseHeightMm);
+  const targetWidthMm = isLandscape ? longMm : shortMm;
+  const targetHeightMm = isLandscape ? shortMm : longMm;
+
+  const aspect = safeH / safeW;
+  const targetAspect = targetHeightMm / targetWidthMm;
+
+  if (Math.abs(aspect - targetAspect) < 0.015) {
+    return {
+      orientation,
+      pageWidthMm: targetWidthMm,
+      pageHeightMm: targetHeightMm,
+      placement: { x: 0, y: 0, widthMm: targetWidthMm, heightMm: targetHeightMm },
+    };
+  }
+
+  // Keep full sheet width so text scale, border frames, and left/right margins match the app 1:1.
+  // When a flowing page is taller than nominal height, grow that PDF page's height instead of
+  // shrinking the page horizontally with wide white side margins.
+  if (aspect > targetAspect) {
+    const exactHeightMm = Math.round(targetWidthMm * aspect * 100) / 100;
+    const resolvedOrientation: 'portrait' | 'landscape' =
+      targetWidthMm > exactHeightMm ? 'landscape' : 'portrait';
+    return {
+      orientation: resolvedOrientation,
+      pageWidthMm: targetWidthMm,
+      pageHeightMm: exactHeightMm,
+      placement: { x: 0, y: 0, widthMm: targetWidthMm, heightMm: exactHeightMm },
+    };
+  }
+
+  // Wider than nominal ratio: place top-aligned at full width without vertical stretching.
+  const exactHeightMm = Math.round(targetWidthMm * aspect * 100) / 100;
+  return {
+    orientation,
+    pageWidthMm: targetWidthMm,
+    pageHeightMm: targetHeightMm,
+    placement: { x: 0, y: 0, widthMm: targetWidthMm, heightMm: exactHeightMm },
+  };
+}
+
 function yieldToMainThread(): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, 0));
 }
@@ -140,6 +205,14 @@ function syncFormAttributesAcrossRoots(sourceRoot: HTMLElement, targetRoot: HTML
         opt.removeAttribute('selected');
       }
     });
+  }
+
+  const srcTextareas = sourceRoot.querySelectorAll('textarea');
+  const dstTextareas = targetRoot.querySelectorAll('textarea');
+  const textareaCount = Math.min(srcTextareas.length, dstTextareas.length);
+  for (let i = 0; i < textareaCount; i++) {
+    dstTextareas[i].textContent = srcTextareas[i].value;
+    dstTextareas[i].value = srcTextareas[i].value;
   }
 }
 
@@ -199,7 +272,7 @@ function collectDocumentCssText(): string {
         if (typeof CSSImportRule !== 'undefined' && rule instanceof CSSImportRule) {
           continue;
         }
-        chunks.push(rule.cssText);
+        chunks.push(rule.cssText.replace(/:root(?=\s*[,{])/g, ':root, .pdf-export-mode'));
       }
     } catch {
       // Cross-origin stylesheet (e.g., Google Fonts CDN); fallback fonts apply natively
@@ -207,7 +280,7 @@ function collectDocumentCssText(): string {
   }
 
   chunks.push(
-    '.pdf-export-mode .report-sheet { box-shadow: none !important; margin: 0 !important; -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision; shape-rendering: geometricPrecision; }'
+    '.pdf-export-mode .report-sheet { box-shadow: none !important; --tw-ring-shadow: 0 0 #0000 !important; outline: none !important; margin: 0 !important; -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision; shape-rendering: geometricPrecision; }'
   );
   cachedCssText = chunks.join('\n');
   cachedCssSignature = sig;
@@ -287,8 +360,13 @@ function collectEmbeddedFontFaceCss(): Promise<string> {
         }
       }
 
-      return embeddedBlocks.join('\n');
+      const combined = embeddedBlocks.join('\n');
+      if (!combined) {
+        cachedEmbeddedFontsPromise = null;
+      }
+      return combined;
     } catch {
+      cachedEmbeddedFontsPromise = null;
       return '';
     }
   })();
@@ -395,7 +473,18 @@ async function prepareCloneSvgImage(
 
   clone.classList.add('pdf-export-mode');
   clone.style.boxShadow = 'none';
+  clone.style.outline = 'none';
   clone.style.margin = '0';
+  clone.style.boxSizing = 'border-box';
+  clone.style.width = `${widthPx}px`;
+  clone.style.minHeight = `${heightPx}px`;
+  if (sheet.classList.contains('turnitin-sheet-exact')) {
+    clone.style.height = `${heightPx}px`;
+    clone.style.overflow = 'hidden';
+  } else {
+    clone.style.height = 'auto';
+    clone.style.overflow = 'visible';
+  }
 
   clone.querySelectorAll('.no-print, .pdf-screen-input').forEach((el) => el.remove());
   clone.querySelectorAll<HTMLElement>('.pdf-static-value').forEach((el) => {
@@ -423,13 +512,22 @@ async function prepareCloneSvgImage(
     );
   }
 
+  const bodyComputed = window.getComputedStyle(document.body);
   const wrapper = document.createElement('div');
   wrapper.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
   wrapper.className = 'pdf-export-mode';
   wrapper.style.width = `${widthPx}px`;
   wrapper.style.height = `${heightPx}px`;
+  wrapper.style.margin = '0';
+  wrapper.style.padding = '0';
+  wrapper.style.boxSizing = 'border-box';
   wrapper.style.background = '#ffffff';
-  wrapper.style.overflow = 'hidden';
+  wrapper.style.color = bodyComputed.color || '#111111';
+  wrapper.style.fontFamily = bodyComputed.fontFamily || 'sans-serif';
+  wrapper.style.fontSize = bodyComputed.fontSize || '16px';
+  wrapper.style.lineHeight = bodyComputed.lineHeight || 'normal';
+  wrapper.style.letterSpacing = bodyComputed.letterSpacing || 'normal';
+  wrapper.style.overflow = sheet.classList.contains('turnitin-sheet-exact') ? 'hidden' : 'visible';
 
   const styleEl = document.createElement('style');
   styleEl.textContent = cssText;
@@ -493,29 +591,32 @@ function drawPreparedSvgToReusableCanvas(
  */
 function prepareSheetForFallbackCapture(sheet: HTMLElement): () => void {
   const restoreCallbacks: Array<() => void> = [];
+  const saveAndSetStyle = (el: HTMLElement | SVGElement, prop: string, val: string) => {
+    const prevValue = el.style.getPropertyValue(prop);
+    const prevPriority = el.style.getPropertyPriority(prop);
+    el.style.setProperty(prop, val, 'important');
+    restoreCallbacks.push(() => {
+      if (prevValue) el.style.setProperty(prop, prevValue, prevPriority);
+      else el.style.removeProperty(prop);
+    });
+  };
+
   sheet.classList.add('pdf-export-mode');
   restoreCallbacks.push(() => sheet.classList.remove('pdf-export-mode'));
+  // Apply sheet-level resets directly because `.pdf-export-mode .report-sheet` doesn't match `sheet` itself
+  saveAndSetStyle(sheet, 'box-shadow', 'none');
+  saveAndSetStyle(sheet, '--tw-ring-shadow', '0 0 #0000');
+  saveAndSetStyle(sheet, 'outline', 'none');
+  saveAndSetStyle(sheet, 'margin', '0');
 
   sheet.querySelectorAll<Element>('.no-print, .pdf-screen-input').forEach((el) => {
     if (el instanceof HTMLElement || el instanceof SVGElement) {
-      const prevDisplay = el.style.getPropertyValue('display');
-      const prevPriority = el.style.getPropertyPriority('display');
-      el.style.setProperty('display', 'none', 'important');
-      restoreCallbacks.push(() => {
-        if (prevDisplay) el.style.setProperty('display', prevDisplay, prevPriority);
-        else el.style.removeProperty('display');
-      });
+      saveAndSetStyle(el, 'display', 'none');
     }
   });
 
   sheet.querySelectorAll<HTMLElement>('.pdf-static-value').forEach((el) => {
-    const prevDisplay = el.style.getPropertyValue('display');
-    const prevPriority = el.style.getPropertyPriority('display');
-    el.style.setProperty('display', 'inline', 'important');
-    restoreCallbacks.push(() => {
-      if (prevDisplay) el.style.setProperty('display', prevDisplay, prevPriority);
-      else el.style.removeProperty('display');
-    });
+    saveAndSetStyle(el, 'display', 'inline');
   });
 
   return () => {
@@ -593,10 +694,6 @@ export async function exportReportSheetsToPdf({
     }
   }
 
-  const isTurnitinExport = sheets[0]?.classList.contains('turnitin-sheet') ?? false;
-  const pageFormat = isTurnitinExport ? 'letter' : 'a4';
-  const pageWidthMm = isTurnitinExport ? LETTER_WIDTH_MM : A4_WIDTH_MM;
-  const pageHeightMm = isTurnitinExport ? LETTER_HEIGHT_MM : A4_HEIGHT_MM;
   const pixelRatio = chooseAdaptivePdfPixelRatio(sheets.length);
 
   // Collect stylesheet CSS + embedded web fonts once (cached) & wait for any pending <img> elements once
@@ -607,16 +704,33 @@ export async function exportReportSheetsToPdf({
   ]);
   const fullCssText = embeddedFontsCss ? `${embeddedFontsCss}\n${baseCssText}` : baseCssText;
 
-  const dimensions = sheets.map((sheet) => ({
-    widthPx: Math.round(sheet.offsetWidth || sheet.getBoundingClientRect().width),
-    heightPx: Math.round(sheet.offsetHeight || sheet.getBoundingClientRect().height),
-  }));
+  const dimensions = sheets.map((sheet) => {
+    const isExactFixed = sheet.classList.contains('turnitin-sheet-exact');
+    const widthPx = Math.round(sheet.offsetWidth || sheet.getBoundingClientRect().width);
+    const baseHeight = Math.round(sheet.offsetHeight || sheet.getBoundingClientRect().height);
+    const heightPx = isExactFixed ? baseHeight : Math.max(baseHeight, Math.round(sheet.scrollHeight));
+    return {
+      widthPx,
+      heightPx,
+      isTurnitin: sheet.classList.contains('turnitin-sheet'),
+    };
+  });
+
+  const layouts = dimensions.map((dim) =>
+    computePdfPageLayout(
+      dim.widthPx,
+      dim.heightPx,
+      dim.isTurnitin ? LETTER_WIDTH_MM : A4_WIDTH_MM,
+      dim.isTurnitin ? LETTER_HEIGHT_MM : A4_HEIGHT_MM
+    )
+  );
 
   // All page images are lossless PNGs compressed with lossless FlateDecode (FAST) to stay crisp and shareable
+  const firstLayout = layouts[0];
   const pdf = new jsPDF({
-    orientation: 'portrait',
+    orientation: firstLayout.orientation,
     unit: 'mm',
-    format: pageFormat,
+    format: [firstLayout.pageWidthMm, firstLayout.pageHeightMm],
     compress: true,
   });
 
@@ -639,6 +753,7 @@ export async function exportReportSheetsToPdf({
 
     for (let i = 0; i < sheets.length; i++) {
       const { widthPx, heightPx } = dimensions[i];
+      const pageLayout = layouts[i];
       const currentPreparedPromise = nextPreparedPromise;
       // Pipeline SVG serialization + Image decode for the next page while encoding current page
       nextPreparedPromise = startPreparedPromise(i + 1);
@@ -665,17 +780,16 @@ export async function exportReportSheetsToPdf({
       }
 
       if (i > 0) {
-        pdf.addPage(pageFormat, 'portrait');
+        pdf.addPage([pageLayout.pageWidthMm, pageLayout.pageHeightMm], pageLayout.orientation);
       }
 
-      const placement = computePdfImagePlacement(widthPx, heightPx, pageWidthMm, pageHeightMm);
       pdf.addImage(
         pngBytes,
         'PNG',
-        placement.x,
-        placement.y,
-        placement.widthMm,
-        placement.heightMm,
+        pageLayout.placement.x,
+        pageLayout.placement.y,
+        pageLayout.placement.widthMm,
+        pageLayout.placement.heightMm,
         undefined,
         'FAST'
       );

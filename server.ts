@@ -213,6 +213,16 @@ async function startServer() {
     }
   );
 
+  // Local Express server uses direct binary POST instead of Vercel Blob client tokens
+  app.post('/api/qr-reports/:id/pdf-token', (req, res) => {
+    const { id } = req.params;
+    if (!VALID_ID_RE.test(id)) {
+      res.status(400).json({ error: 'Invalid report identifier.' });
+      return;
+    }
+    res.status(200).json({ mode: 'direct' });
+  });
+
   // Store generated PDF bytes so QR scans immediately serve `db_report_<Author_Name>.pdf`
   app.post(
     '/api/qr-reports/:id/pdf',

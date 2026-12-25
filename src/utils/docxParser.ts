@@ -9,6 +9,7 @@ export interface ParsedDocxResult {
   blocks: DocBlock[];
   wordCount: number;
   pageCount: number;
+  pageOrientation?: 'portrait' | 'landscape';
 }
 
 function decodeXmlEntities(input: string): string {
@@ -419,11 +420,29 @@ export async function parseDocxArrayBuffer(
   const wordCount = calculateWordCount(blocks);
   const pageCount = estimatePageCount(blocks, wordCount);
 
+  // Detect page orientation from section properties (<w:pgSz>)
+  let pageOrientation: 'portrait' | 'landscape' = 'portrait';
+  const pgSzMatch = documentXml.match(/<w:pgSz\b[^>]*>/i);
+  if (pgSzMatch) {
+    const tag = pgSzMatch[0];
+    const orientMatch = tag.match(/\bw:orient="([^"]+)"/i);
+    if (orientMatch && orientMatch[1].toLowerCase() === 'landscape') {
+      pageOrientation = 'landscape';
+    } else {
+      const wMatch = tag.match(/\bw:w="(\d+)"/i);
+      const hMatch = tag.match(/\bw:h="(\d+)"/i);
+      if (wMatch && hMatch && Number(wMatch[1]) > Number(hMatch[1])) {
+        pageOrientation = 'landscape';
+      }
+    }
+  }
+
   return {
     title,
     authorName,
     blocks,
     wordCount,
     pageCount,
+    pageOrientation,
   };
 }

@@ -1669,6 +1669,126 @@ test('similarity, AI-generated, and AI-paraphrased percentages distribute evenly
   assert.equal(trnAiMixed.pages[6].html.includes('data-trn-ai-hl'), false);
 });
 
+test('computePdfPageLayout preserves orientation & full width on tall sheets, and parsers detect landscape input documents', async () => {
+  const {
+    computePdfPageLayout,
+    A4_WIDTH_MM,
+    A4_HEIGHT_MM,
+    LETTER_WIDTH_MM,
+    LETTER_HEIGHT_MM,
+  } = await import('./pdfExport');
+  const { parsePdfArrayBuffer } = await import('./pdfParser');
+  const JSZipModule = await import('jszip');
+  const JSZipCtor = JSZipModule.default;
+
+  // Exact A4 portrait
+  const a4Portrait = computePdfPageLayout(794, 1123, A4_WIDTH_MM, A4_HEIGHT_MM);
+  assert.equal(a4Portrait.orientation, 'portrait');
+  assert.equal(a4Portrait.pageWidthMm, 210);
+  assert.equal(a4Portrait.pageHeightMm, 297);
+  assert.equal(a4Portrait.placement.x, 0);
+  assert.equal(a4Portrait.placement.widthMm, 210);
+
+  // Exact US Letter portrait
+  const letterPortrait = computePdfPageLayout(816, 1056, LETTER_WIDTH_MM, LETTER_HEIGHT_MM);
+  assert.equal(letterPortrait.orientation, 'portrait');
+  assert.equal(letterPortrait.pageWidthMm, 215.9);
+  assert.equal(letterPortrait.pageHeightMm, 279.4);
+  assert.equal(letterPortrait.placement.x, 0);
+
+  // Tall overflowing body page (like DrillBit AI pages 2-4): NEVER shrinks width horizontally
+  const tallA4 = computePdfPageLayout(794, 1212, A4_WIDTH_MM, A4_HEIGHT_MM);
+  assert.equal(tallA4.orientation, 'portrait');
+  assert.equal(tallA4.pageWidthMm, 210);
+  assert.equal(tallA4.placement.x, 0);
+  assert.equal(tallA4.placement.widthMm, 210);
+  assert.ok(tallA4.pageHeightMm > 318 && tallA4.pageHeightMm < 323);
+  assert.equal(tallA4.placement.heightMm, tallA4.pageHeightMm);
+
+  // Landscape A4 sheet stays landscape at exact full 297x210mm
+  const a4Landscape = computePdfPageLayout(1123, 794, A4_WIDTH_MM, A4_HEIGHT_MM);
+  assert.equal(a4Landscape.orientation, 'landscape');
+  assert.equal(a4Landscape.pageWidthMm, 297);
+  assert.equal(a4Landscape.pageHeightMm, 210);
+  assert.equal(a4Landscape.placement.widthMm, 297);
+  assert.equal(a4Landscape.placement.heightMm, 210);
+
+  // Landscape US Letter sheet stays landscape at exact full 279.4x215.9mm
+  const letterLandscape = computePdfPageLayout(1056, 816, LETTER_WIDTH_MM, LETTER_HEIGHT_MM);
+  assert.equal(letterLandscape.orientation, 'landscape');
+  assert.equal(letterLandscape.pageWidthMm, 279.4);
+  assert.equal(letterLandscape.pageHeightMm, 215.9);
+
+  // DOCX landscape detection via w:orient="landscape"
+  const zip = new JSZipCtor();
+  zip.file(
+    'word/document.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+     <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+       <w:body>
+         <w:p><w:r><w:t>Landscape Research Summary Table</w:t></w:r></w:p>
+         <w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/></w:sectPr>
+       </w:body>
+     </w:document>`
+  );
+  const docxBytes = await zip.generateAsync({ type: 'uint8array' });
+  const parsedDocx = await parseDocxArrayBuffer(docxBytes, 'landscape_table.docx');
+  assert.equal(parsedDocx.pageOrientation, 'landscape');
+
+  // DOCX landscape detection via dimensions w:w > w:h without explicit w:orient
+  const zip2 = new JSZipCtor();
+  zip2.file(
+    'word/document.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+     <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+       <w:body>
+         <w:p><w:r><w:t>Wide Sheet Report</w:t></w:r></w:p>
+         <w:sectPr><w:pgSz w:w="15840" w:h="12240"/></w:sectPr>
+       </w:body>
+     </w:document>`
+  );
+  const docxBytes2 = await zip2.generateAsync({ type: 'uint8array' });
+  const parsedDocx2 = await parseDocxArrayBuffer(docxBytes2, 'wide_sheet.docx');
+  assert.equal(parsedDocx2.pageOrientation, 'landscape');
+
+  // Real PDF landscape detection using jsPDF to build a landscape PDF
+  const { jsPDF } = await import('jspdf');
+  const landscapeDoc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  landscapeDoc.setFontSize(14);
+  landscapeDoc.text('Landscape Analytical Findings Report', 40, 60);
+  landscapeDoc.setFontSize(11);
+  landscapeDoc.text(
+    'This wide-format landscape document preserves its horizontal page layout across preview and export.',
+    40,
+    90
+  );
+  const landscapePdfBytes = new Uint8Array(landscapeDoc.output('arraybuffer'));
+  const parsedPdf = await parsePdfArrayBuffer(landscapePdfBytes, 'landscape_findings.pdf');
+  assert.equal(parsedPdf.pageOrientation, 'landscape');
+});
+
+test('qrBlobHelpers validate submission IDs, sanitize PDF filenames, and build deterministic Vercel Blob paths', async () => {
+  const {
+    VALID_QR_ID_RE,
+    sanitizeQrDownloadFileName,
+    getQrPdfPathname,
+    getQrStatePathname,
+  } = await import('../../server/qrBlobHelpers');
+
+  assert.equal(VALID_QR_ID_RE.test('5628042'), true);
+  assert.equal(VALID_QR_ID_RE.test('abc-123_XYZ'), true);
+  assert.equal(VALID_QR_ID_RE.test('../etc/passwd'), false);
+  assert.equal(VALID_QR_ID_RE.test(''), false);
+
+  assert.equal(sanitizeQrDownloadFileName('db_report_Muskan_Shrestha.pdf'), 'db_report_Muskan_Shrestha.pdf');
+  assert.equal(sanitizeQrDownloadFileName('Muskan Shrestha.pdf'), 'db_report_Muskan_Shrestha.pdf');
+  assert.equal(sanitizeQrDownloadFileName('../../bad file!.pdf'), 'db_report_bad_file.pdf');
+  assert.equal(sanitizeQrDownloadFileName(''), 'db_report_Author.pdf');
+
+  assert.equal(getQrPdfPathname('5628042'), 'qr-reports/5628042/report.pdf');
+  assert.equal(getQrStatePathname('5628042'), 'qr-reports/5628042/state.json');
+});
+
 
 
 

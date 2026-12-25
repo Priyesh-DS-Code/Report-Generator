@@ -45,6 +45,7 @@ import {
   haveDocPagesChanged,
 } from './utils/pdfExport';
 import { parseQrRoute, sanitizeSubmissionId } from './utils/qrReport';
+import { uploadQrPdfToCache } from './utils/qrUpload';
 import { Page1Summary } from './components/Page1Summary';
 import { Page2Sources } from './components/Page2Sources';
 import {
@@ -714,7 +715,10 @@ export default function App() {
 
       const freshId = generateSubmissionId();
       const exactNow = formatTimestamp(new Date());
-      const docPages = blocksToDocPages(parsed.blocks);
+      const docPages = blocksToDocPages(parsed.blocks).map((p) => ({
+        ...p,
+        ...(parsed.pageOrientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
+      }));
       const computed = countWordsAndPages(docPages);
       const computedTotalPages = Math.max(computed.totalPages, parsed.pageCount);
 
@@ -760,15 +764,7 @@ export default function App() {
   const uploadPdfToQrCache = useCallback(
     async (submissionId: string, fileName: string, pdfBlob: Blob) => {
       try {
-        const safeId = sanitizeSubmissionId(submissionId);
-        await fetch(
-          `/api/qr-reports/${encodeURIComponent(safeId)}/pdf?fileName=${encodeURIComponent(fileName)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/pdf' },
-            body: pdfBlob,
-          }
-        );
+        await uploadQrPdfToCache(submissionId, fileName, pdfBlob);
       } catch {
         // Non-blocking background QR cache upload
       }
@@ -954,9 +950,8 @@ export default function App() {
         fileName,
         onProgress: (current, total) => setPdfProgress(`Page ${current}/${total}`),
       });
-      void uploadPdfToQrCache(report.metadata.submissionId, fileName, result.pdfBlob).catch(
-        () => {}
-      );
+      setPdfProgress('Syncing QR...');
+      await uploadPdfToQrCache(report.metadata.submissionId, fileName, result.pdfBlob);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Unable to generate PDF. Please try Print instead.';

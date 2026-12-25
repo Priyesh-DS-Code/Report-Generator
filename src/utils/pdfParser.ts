@@ -275,10 +275,14 @@ export async function parsePdfArrayBuffer(
     // 2. Extract positioned text runs across all PDF pages
     const allLines: ReconstructedLine[] = [];
     const bodyFontSamples: number[] = [];
+    let landscapePageCount = 0;
 
     for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
       const page = await pdf.getPage(pageNum);
       const viewport = page.getViewport({ scale: 1 });
+      if (viewport.width > viewport.height) {
+        landscapePageCount += 1;
+      }
       const textContent = await page.getTextContent();
       const styles = (textContent.styles ?? {}) as Record<
         string,
@@ -483,12 +487,16 @@ export async function parsePdfArrayBuffer(
     const resolvedAuthor = metaAuthor || 'Author Name';
     const wordCount = calculateWordCount(blocks);
 
+    const pageOrientation: 'portrait' | 'landscape' =
+      landscapePageCount > pdf.numPages / 2 ? 'landscape' : 'portrait';
+
     return {
       title: resolvedTitle,
       authorName: resolvedAuthor,
       blocks,
       wordCount,
       pageCount: Math.max(1, pdf.numPages),
+      pageOrientation,
     };
   } finally {
     await loadingTask.destroy().catch(() => {});

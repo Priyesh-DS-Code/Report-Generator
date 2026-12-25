@@ -448,7 +448,10 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
 
       const freshId = generateTurnitinSubmissionId();
       const now = new Date();
-      const rawPages = blocksToTurnitinAiPages(parsed.blocks, 34);
+      const rawPages = blocksToTurnitinAiPages(parsed.blocks, 34).map((p) => ({
+        ...p,
+        ...(parsed.pageOrientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
+      }));
       const currentDet = reportRef.current.detection;
       const scaled = scaleTurnitinAiHighlightsToPercent(
         rawPages,

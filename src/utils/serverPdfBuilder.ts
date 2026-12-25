@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { ReportState } from '../types/report';
-import { getGradeInfo, getOverallSimilarity } from './reportMath';
+import { getGradeInfo, getOverallSimilarity } from './reportMath.js';
 
 export interface FallbackPdfHints {
   submissionId: string;

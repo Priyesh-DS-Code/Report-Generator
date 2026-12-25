@@ -295,7 +295,10 @@ export const DrillBitAiStudio: React.FC<DrillBitAiStudioProps> = ({
 
       const freshId = generateSubmissionId();
       const exactNow = formatTimestamp(new Date());
-      const rawPages = blocksToAiDocPages(parsed.blocks);
+      const rawPages = blocksToAiDocPages(parsed.blocks).map((p) => ({
+        ...p,
+        ...(parsed.pageOrientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
+      }));
       const { pages: highlightedPages, detectedAiPercent, highlightedSentences } =
         autoDetectAiHighlightsOnPages(rawPages);
       const counts = countAiPagesSentencesWords(highlightedPages);

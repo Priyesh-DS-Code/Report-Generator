@@ -168,8 +168,8 @@ const EditableAiPageSheet: React.FC<EditableAiPageSheetProps> = ({
   return (
     <section
       className={`report-sheet mx-auto text-[#111111] ${
-        isActive ? 'ring-1 ring-[#009FE3]/40 print:ring-0' : ''
-      }`}
+        page.pageOrientation === 'landscape' ? 'sheet-landscape' : ''
+      } ${isActive ? 'ring-1 ring-[#009FE3]/40 print:ring-0' : ''}`}
       aria-label={`AI Document Body Page ${displayPageNum}`}
       data-testid={`ai-document-body-page-${displayPageNum}`}
       onMouseDown={onActivate}

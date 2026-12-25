@@ -64,6 +64,7 @@ import {
   haveDocPagesChanged,
 } from '../utils/pdfExport';
 import { sanitizeSubmissionId } from '../utils/qrReport';
+import { uploadQrPdfToCache } from '../utils/qrUpload';
 import { Page1Summary } from './Page1Summary';
 import { Page2Sources } from './Page2Sources';
 import {
@@ -1011,11 +1012,17 @@ export const DrillBitCombinedStudio: React.FC<DrillBitCombinedStudioProps> = ({
         const sharedId = generateSubmissionId();
         const sharedDate = formatTimestamp(new Date());
 
-        const plagPages = blocksToDocPages(parsed.blocks);
+        const plagPages = blocksToDocPages(parsed.blocks).map((p) => ({
+          ...p,
+          ...(parsed.pageOrientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
+        }));
         const plagCounts = countWordsAndPages(plagPages);
         const plagTotalPages = Math.max(plagCounts.totalPages, parsed.pageCount);
 
-        const rawAiPages = blocksToAiDocPages(parsed.blocks);
+        const rawAiPages = blocksToAiDocPages(parsed.blocks).map((p) => ({
+          ...p,
+          ...(parsed.pageOrientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
+        }));
         const {
           pages: highlightedAiPages,
           detectedAiPercent,
@@ -1091,15 +1098,7 @@ export const DrillBitCombinedStudio: React.FC<DrillBitCombinedStudioProps> = ({
   const uploadPdfToQrCache = useCallback(
     async (submissionId: string, fileName: string, pdfBlob: Blob) => {
       try {
-        const safeId = sanitizeSubmissionId(submissionId);
-        await fetch(
-          `/api/qr-reports/${encodeURIComponent(safeId)}/pdf?fileName=${encodeURIComponent(fileName)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/pdf' },
-            body: pdfBlob,
-          }
-        );
+        await uploadQrPdfToCache(submissionId, fileName, pdfBlob);
       } catch {
         // Non-blocking background QR cache upload
       }
@@ -1175,9 +1174,7 @@ export const DrillBitCombinedStudio: React.FC<DrillBitCombinedStudioProps> = ({
                   : `Plag · Pg ${current}/${total}`
               ),
           });
-          void uploadPdfToQrCache(sharedId, plagiarismFileName, plagResult.pdfBlob).catch(
-            () => {}
-          );
+          await uploadPdfToQrCache(sharedId, plagiarismFileName, plagResult.pdfBlob);
         }
 
         if (mode === 'both') {

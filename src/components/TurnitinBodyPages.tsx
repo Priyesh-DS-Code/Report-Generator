@@ -228,8 +228,8 @@ const EditableTurnitinPage: React.FC<EditableTurnitinPageProps> = ({
   return (
     <section
       className={`report-sheet turnitin-sheet mx-auto ${
-        isActive ? 'ring-1 ring-[#1371D4]/35 print:ring-0' : ''
-      }`}
+        page.pageOrientation === 'landscape' ? 'sheet-landscape' : ''
+      } ${isActive ? 'ring-1 ring-[#1371D4]/35 print:ring-0' : ''}`}
       aria-label={`Turnitin Submission Page ${displayPageNum}`}
       data-testid={`turnitin-body-page-${displayPageNum}`}
       onMouseDown={onActivate}

@@ -99,6 +99,7 @@ export type DocBlock = ParagraphBlock | HeadingBlock | TableBlock | ImageBlock;
 export interface DocPage {
   id: string;
   html: string;
+  pageOrientation?: 'portrait' | 'landscape';
 }
 
 export interface GradeInfo {

@@ -184,8 +184,8 @@ const EditableTurnitinAiPage: React.FC<EditableTurnitinAiPageProps> = ({
   return (
     <section
       className={`report-sheet turnitin-sheet mx-auto ${
-        isActive ? 'ring-1 ring-[#1371D4]/35 print:ring-0' : ''
-      }`}
+        page.pageOrientation === 'landscape' ? 'sheet-landscape' : ''
+      } ${isActive ? 'ring-1 ring-[#1371D4]/35 print:ring-0' : ''}`}
       aria-label={`Turnitin AI Writing Submission Page ${displayPageNum}`}
       data-testid={`turnitin-ai-body-page-${displayPageNum}`}
       onMouseDown={onActivate}
