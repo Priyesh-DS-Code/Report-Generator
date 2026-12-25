@@ -7,7 +7,7 @@ import {
   stripXmlSnippet,
   type RealPlagiarismSourceCandidate,
   type RetrievedWebSource,
-} from '../src/utils/plagiarismMatcher';
+} from '../src/utils/plagiarismMatcher.js';
 
 export class PlagiarismApiError extends Error {
   statusCode: number;

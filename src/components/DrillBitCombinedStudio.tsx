@@ -491,7 +491,10 @@ export const DrillBitCombinedStudio: React.FC<DrillBitCombinedStudioProps> = ({
           RealPlagiarismAnalyzeResponse & { error?: string }
         >;
         if (!resp.ok || !Array.isArray(payload.sources)) {
-          throw new Error(payload.error || 'Unable to run real web plagiarism scan.');
+          throw new Error(
+            payload.error ||
+              `Plagiarism scan API error (HTTP ${resp.status}). Make sure /api functions are deployed and try again.`
+          );
         }
 
         const uniquePool = dedupeSourcesByDomain(payload.sources, [], count + 6);

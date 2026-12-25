@@ -1,10 +1,10 @@
 import type { DocBlock, DocPage, HighlightColor, TextSegment } from '../types/report';
-import { paginateBlocks } from './reportMath';
+import { paginateBlocks } from './reportMath.js';
 import {
   getSourceColorMeta,
   isNonHighlightableParagraph,
   isReferenceSectionBoundaryText,
-} from './highlightEngine';
+} from './highlightEngine.js';
 
 let pageUidCounter = 1;
 

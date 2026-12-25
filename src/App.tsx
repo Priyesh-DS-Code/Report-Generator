@@ -336,7 +336,8 @@ export default function App() {
         >;
         if (!resp.ok || !Array.isArray(payload.sources)) {
           throw new Error(
-            payload.error || 'Unable to run real web plagiarism scan. Please try again.'
+            payload.error ||
+              `Plagiarism scan API error (HTTP ${resp.status}). Make sure /api functions are deployed and try again.`
           );
         }
 

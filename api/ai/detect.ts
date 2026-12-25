@@ -1,7 +1,7 @@
 import {
   AiDetectionError,
   analyzeRealAiWriting,
-} from '../../server/aiDetectionService';
+} from '../../server/aiDetectionService.js';
 
 interface ServerlessRequest {
   method?: string;

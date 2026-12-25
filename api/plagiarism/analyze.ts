@@ -1,7 +1,7 @@
 import {
   analyzeRealPlagiarism,
   PlagiarismApiError,
-} from '../../server/plagiarismService';
+} from '../../server/plagiarismService.js';
 
 interface ServerlessRequest {
   method?: string;

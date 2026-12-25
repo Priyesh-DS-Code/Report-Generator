@@ -3,8 +3,8 @@ import {
   getSourceColorMeta,
   isNonHighlightableParagraph,
   isReferenceSectionBoundaryText,
-} from './highlightEngine';
-import { clearHighlightsInHtml, escapeHtml } from './docPageEditor';
+} from './highlightEngine.js';
+import { clearHighlightsInHtml, escapeHtml } from './docPageEditor.js';
 
 export interface EligibleParagraph {
   index: number;

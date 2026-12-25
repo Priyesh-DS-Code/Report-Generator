@@ -1,7 +1,7 @@
 import {
   PlagiarismApiError,
   suggestAdditionalReportSources,
-} from '../../server/plagiarismService';
+} from '../../server/plagiarismService.js';
 
 interface ServerlessRequest {
   method?: string;
