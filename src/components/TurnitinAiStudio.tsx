@@ -29,6 +29,7 @@ import {
 import { createBlankDocPage, makeDocPageId, splitHtmlAtMarker } from '../utils/docPageEditor';
 import { parseDocxArrayBuffer } from '../utils/docxParser';
 import { parsePdfArrayBuffer } from '../utils/pdfParser';
+import { repaginateDocPagesInBrowser } from '../utils/domPaginator';
 import { exportReportSheetsToPdf, haveDocPagesChanged } from '../utils/pdfExport';
 import { TurnitinLogoMark } from './TurnitinHeaderFooter';
 import { TurnitinPage1Cover } from './TurnitinPage1Cover';
@@ -454,10 +455,17 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
 
       const freshId = generateTurnitinSubmissionId();
       const now = new Date();
-      const rawPages = blocksToTurnitinAiPages(parsed.blocks, 34).map((p) => ({
+      const orientation =
+        parsed.pageOrientation === 'landscape' ? 'landscape' : 'portrait';
+      const initialPages = blocksToTurnitinAiPages(parsed.blocks, 34).map((p) => ({
         ...p,
-        ...(parsed.pageOrientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
+        ...(orientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
       }));
+      const rawPages = await repaginateDocPagesInBrowser(
+        initialPages,
+        'turnitin-ai',
+        orientation
+      );
       const currentDet = reportRef.current.detection;
       const scaled = scaleTurnitinAiHighlightsToPercent(
         rawPages,
@@ -477,7 +485,7 @@ export const TurnitinAiStudio: React.FC<TurnitinAiStudioProps> = ({ onBackToLaun
           submissionId: freshId,
           submissionDate: formatTurnitinTimestamp(now),
           downloadDate: formatTurnitinTimestamp(new Date(now.getTime() + 120000)),
-          totalPages: Math.max(metrics.totalPages, parsed.pageCount + 2),
+          totalPages: metrics.totalPages,
           totalWords: parsed.wordCount || metrics.totalWords,
           totalCharacters: metrics.totalCharacters,
         },

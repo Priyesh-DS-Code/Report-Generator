@@ -264,10 +264,27 @@ function parseParagraphXml(
   // Heuristic heading detection when Word styles are not explicitly applied
   if (!headingLevel && fullText.length > 0 && fullText.length <= 130) {
     const allBold = mergedSegments.every((s) => s.bold || !s.text.trim());
-    if (maxFontSizeHalfPts >= 32) {
-      headingLevel = 1;
-    } else if (maxFontSizeHalfPts >= 26 || (allBold && fullText.length <= 90 && !fullText.endsWith('.'))) {
-      headingLevel = 2;
+    const isDividerLine = /^[\s\-_=─—.*•~]+$/.test(fullText);
+    const isCaptionOrMeta =
+      /^(?:fig(?:ure)?|table|scheme|plate|chart|equation|eq)\s*\.?\s*\d/i.test(fullText) ||
+      /^(?:e-?mail|correspondence|corresponding\s+author|keywords?|index\s+terms?|key\s+words?|affiliations?|orcid)\b/i.test(
+        fullText
+      ) ||
+      /@[a-z0-9.-]+\.[a-z]{2,}/i.test(fullText);
+    const looksLikeAuthorLine =
+      /^\s*(?:[A-Z]\.\s*)+[A-Za-z-]+(?:\s*[\d,*†‡]+)*(?:\s*,\s*(?:[A-Z]\.\s*)+[A-Za-z-]+(?:\s*[\d,*†‡]+)*)*\s*$/.test(
+        fullText
+      );
+
+    if (!isDividerLine && !isCaptionOrMeta && !looksLikeAuthorLine) {
+      if (maxFontSizeHalfPts >= 32) {
+        headingLevel = 1;
+      } else if (
+        maxFontSizeHalfPts >= 26 ||
+        (allBold && fullText.length <= 90 && !fullText.endsWith('.'))
+      ) {
+        headingLevel = 2;
+      }
     }
   }
 

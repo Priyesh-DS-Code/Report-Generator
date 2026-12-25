@@ -262,7 +262,7 @@ test('parseDocxArrayBuffer parses real DOCX XML including metadata, headings, ta
 });
 
 test('paginateBlocks keeps headings attached to the following block (no orphan headings)', () => {
-  const longText = 'word '.repeat(220).trim();
+  const longText = 'word '.repeat(300).trim();
   const blocks: DocBlock[] = [
     { id: 'p1', type: 'paragraph', segments: [{ id: 's1', text: longText }] },
     { id: 'h2', type: 'heading', level: 2, segments: [{ id: 's2', text: '2. Next Section' }] },
@@ -2042,6 +2042,103 @@ test('Turnitin Plagiarism merges consecutive same-source highlights separated on
   assert.equal((scaled.pages[0].html.match(/data-turnitin-hl="true"/g) || []).length, 1);
   assert.equal((scaled.pages[0].html.match(/class="turnitin-gutter-anchor"/g) || []).length, 1);
   assert.equal(scaled.matchGroupCount, 1);
+});
+
+test('paginateBlocks and docxParser keep Title/Abstract together, prevent orphan headings, split huge paragraphs, and keep metadata/captions as paragraphs', async () => {
+  const { isDividerBlock } = await import('./reportMath');
+  const JSZip = (await import('jszip')).default;
+
+  // Build a real .docx mimicking the user's L-Histidine manuscript structure
+  const zip = new JSZip();
+  zip.file(
+    '[Content_Types].xml',
+    '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>'
+  );
+  zip.file(
+    'word/document.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body>
+        <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="28"/></w:rPr><w:t>Crystal Growth, Structural and Vibrational Characterization of Pure L-Histidine Single Crystals for Optoelectronic applications</w:t></w:r></w:p>
+        <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t>N. Rajasekar 1, K. Balasubramanian 2*</w:t></w:r></w:p>
+        <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>1Research scholar (Reg.No: 22211072131006), PG and Research department of physics, The M.D.T Hindu college, Pettai, Tirunelveli-627010, Tamilnadu, India.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>2*The principal and the Head, PG and Research department of physics, The M.D.T Hindu college, Pettai, Tirunelveli-627010, Tamilnadu, India.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>1,2*Affiliated to Manonmaniam Sundarnar University, Abishekapatti-627012, Tirunelveli, Tamilnadu, India.</w:t></w:r></w:p>
+        <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Corresponding author.</w:t></w:r></w:p>
+        <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Correspondence: K. Balasubramanian</w:t></w:r></w:p>
+        <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>E-mail : *rs9012618@gmail.com</w:t></w:r></w:p>
+        <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Abstract</w:t></w:r></w:p>
+        <w:p><w:r><w:t>--------------------------------------------------------------------------------------</w:t></w:r></w:p>
+        <w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t>${'Pure L-histidine single crystals were successfully grown at room temperature using the slow solvent evaporation technique. The structural and vibrational characteristics were investigated using powder X-ray diffraction and FTIR spectroscopy. '.repeat(5).trim()}</w:t></w:r></w:p>
+        <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>2). Crystal Growth Procedure</w:t></w:r></w:p>
+        <w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t>${'Pure L-histidine single crystals were grown at room temperature using the slow solvent evaporation technique with deionized water stirred continuously for six hours to ensure a homogeneous aqueous solution. '.repeat(22).trim()}</w:t></w:r></w:p>
+        <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Fig. 1 (a) Photographic image of L-Histidine (Pure) crystals</w:t></w:r></w:p>
+        <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>3). Results and discussion</w:t></w:r></w:p>
+        <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>3.1). Powder XRD</w:t></w:r></w:p>
+        <w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t>${'Powder X-ray diffraction analysis was carried out to investigate the crystalline nature, phase purity, and structural periodicity of the grown single crystals. '.repeat(6).trim()}</w:t></w:r></w:p>
+      </w:body>
+    </w:document>`
+  );
+
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  const parsed = await parseDocxArrayBuffer(bytes, 'l_histidine.docx');
+
+  const findBlock = (needle: string) =>
+    parsed.blocks.find((b) =>
+      (b.type === 'heading' || b.type === 'paragraph') &&
+      b.segments.map((s) => s.text).join('').includes(needle)
+    );
+
+  // Metadata, captions, emails, authors, and divider lines must NOT become headings
+  assert.equal(findBlock('N. Rajasekar')?.type, 'paragraph');
+  assert.equal(findBlock('Correspondence:')?.type, 'paragraph');
+  assert.equal(findBlock('E-mail')?.type, 'paragraph');
+  assert.equal(findBlock('Fig. 1 (a)')?.type, 'paragraph');
+  assert.equal(isDividerBlock(findBlock('-----')!), true);
+
+  // Real section headings must remain headings
+  assert.equal(findBlock('Abstract')?.type, 'heading');
+  assert.equal(findBlock('2). Crystal Growth Procedure')?.type, 'heading');
+  assert.equal(findBlock('3). Results and discussion')?.type, 'heading');
+  assert.equal(findBlock('3.1). Powder XRD')?.type, 'heading');
+
+  // Paginate onto standard sheet height (~910px)
+  const pages = paginateBlocks(parsed.blocks, 910);
+
+  // Page 1 must contain Title, Abstract, divider, AND the Abstract body paragraph!
+  const page1Text = pages[0]
+    .map((b) => (b.type === 'heading' || b.type === 'paragraph' ? b.segments.map((s) => s.text).join('') : ''))
+    .join('\n');
+  assert.ok(page1Text.includes('Abstract'), 'Page 1 must contain Abstract heading');
+  assert.ok(
+    page1Text.includes('Pure L-histidine single crystals were successfully grown'),
+    'Page 1 must keep the Abstract paragraph together with Abstract heading'
+  );
+
+  // NO page may ever consist solely of headings/dividers (no orphan pages like Page 6 or Page 7)
+  for (let idx = 0; idx < pages.length; idx++) {
+    const hasNonHeadingContent = pages[idx].some(
+      (b) => b.type !== 'heading' && !isDividerBlock(b)
+    );
+    assert.ok(
+      hasNonHeadingContent,
+      `Page ${idx + 1} must not contain only orphaned headings/dividers`
+    );
+  }
+
+  // Every single word across all blocks must be preserved after splitting
+  const originalWords = parsed.blocks
+    .map((b) => (b.type === 'heading' || b.type === 'paragraph' ? b.segments.map((s) => s.text).join('') : ''))
+    .join(' ')
+    .trim()
+    .split(/\s+/);
+  const paginatedWords = pages
+    .flat()
+    .map((b) => (b.type === 'heading' || b.type === 'paragraph' ? b.segments.map((s) => s.text).join('') : ''))
+    .join(' ')
+    .trim()
+    .split(/\s+/);
+  assert.equal(paginatedWords.length, originalWords.length);
 });
 
 

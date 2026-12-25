@@ -41,6 +41,7 @@ import {
 } from '../utils/plagiarismMatcher';
 import { parseDocxArrayBuffer } from '../utils/docxParser';
 import { parsePdfArrayBuffer } from '../utils/pdfParser';
+import { repaginateDocPagesInBrowser } from '../utils/domPaginator';
 import { exportReportSheetsToPdf, haveDocPagesChanged } from '../utils/pdfExport';
 import { TurnitinPage1Cover } from './TurnitinPage1Cover';
 import { TurnitinPage2Overview } from './TurnitinPage2Overview';
@@ -679,11 +680,18 @@ export const TurnitinPlagiarismStudio: React.FC<TurnitinPlagiarismStudioProps> =
 
         const freshId = generateTurnitinSubmissionId();
         const now = new Date();
-        const rawPages = blocksToDocPages(parsed.blocks).map((p) => ({
+        const orientation =
+          parsed.pageOrientation === 'landscape' ? 'landscape' : 'portrait';
+        const initialPages = blocksToDocPages(parsed.blocks).map((p) => ({
           ...p,
           html: clearTurnitinHighlightsInHtml(p.html),
-          ...(parsed.pageOrientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
+          ...(orientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
         }));
+        const rawPages = await repaginateDocPagesInBrowser(
+          initialPages,
+          'turnitin',
+          orientation
+        );
         const scaled = scaleTurnitinHighlightsToPercent(
           rawPages,
           reportRef.current.breakdown.overallSimilarityPercent,
@@ -705,7 +713,7 @@ export const TurnitinPlagiarismStudio: React.FC<TurnitinPlagiarismStudioProps> =
             submissionId: freshId,
             submissionDate: formatTurnitinTimestamp(now),
             downloadDate: formatTurnitinTimestamp(new Date(now.getTime() + 120000)),
-            totalPages: Math.max(metrics.totalPages, parsed.pageCount + 3),
+            totalPages: metrics.totalPages,
             totalWords: parsed.wordCount || metrics.totalWords,
             totalCharacters: metrics.totalCharacters,
           },

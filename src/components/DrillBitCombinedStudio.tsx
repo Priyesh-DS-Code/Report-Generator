@@ -58,6 +58,7 @@ import {
 } from '../utils/highlightScaler';
 import { parseDocxArrayBuffer } from '../utils/docxParser';
 import { parsePdfArrayBuffer } from '../utils/pdfParser';
+import { repaginateDocPagesInBrowser } from '../utils/domPaginator';
 import {
   buildPdfFileName,
   exportReportSheetsToPdf,
@@ -1012,12 +1013,19 @@ export const DrillBitCombinedStudio: React.FC<DrillBitCombinedStudioProps> = ({
         const sharedId = generateSubmissionId();
         const sharedDate = formatTimestamp(new Date());
 
-        const plagPages = blocksToDocPages(parsed.blocks).map((p) => ({
+        const orientation =
+          parsed.pageOrientation === 'landscape' ? 'landscape' : 'portrait';
+        const initialPlagPages = blocksToDocPages(parsed.blocks).map((p) => ({
           ...p,
-          ...(parsed.pageOrientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
+          ...(orientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
         }));
+        const plagPages = await repaginateDocPagesInBrowser(
+          initialPlagPages,
+          'drillbit',
+          orientation
+        );
         const plagCounts = countWordsAndPages(plagPages);
-        const plagTotalPages = Math.max(plagCounts.totalPages, parsed.pageCount);
+        const plagTotalPages = plagCounts.totalPages;
 
         const rawAiPages = blocksToAiDocPages(parsed.blocks).map((p) => ({
           ...p,

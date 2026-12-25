@@ -14,6 +14,7 @@ import {
   isSectionHeadingBlock,
   selectWholeSentencesEvenly,
 } from './highlightDistribution';
+import { paginateBlocks } from './reportMath';
 
 export function clampTurnitinAiPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -801,93 +802,75 @@ export function applyRealAiClassificationToTurnitinPages(
  * Converts uploaded DOCX/PDF DocBlocks into clean Turnitin AI academic submission pages
  * formatted with `doc-h1`/`doc-h2`/`doc-p` and indented body paragraphs.
  */
-export function blocksToTurnitinAiPages(blocks: DocBlock[], maxLinesPerPage = 27): DocPage[] {
-  const renderedBlocks: Array<{ html: string; estLines: number }> = [];
-
-  for (const block of blocks) {
-    if (block.type === 'heading') {
-      const text = block.segments
-        .map((s) => s.text)
-        .join('')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (!text) continue;
-      if (block.level === 1) {
-        renderedBlocks.push({
-          html: `<h2 class="doc-h1" style="text-align: center;">${escapeHtml(text)}</h2>`,
-          estLines: 3,
-        });
-      } else {
-        renderedBlocks.push({
-          html: `<h3 class="doc-h2">${escapeHtml(text)}</h3>`,
-          estLines: 2,
-        });
-      }
-    } else if (block.type === 'paragraph') {
-      const text = block.segments
-        .map((s) => s.text)
-        .join('')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (!text) continue;
-      const align = block.align === 'center' ? ' style="text-align: center;"' : '';
-      renderedBlocks.push({
-        html: `<p class="doc-p"${align}>${escapeHtml(text)}</p>`,
-        estLines: Math.max(2, Math.ceil(text.length / 78) + 1),
-      });
-    } else if (block.type === 'table') {
-      const rowsHtml = block.rows
-        .map((row, rIdx) => {
-          const cells = row.map((c) => `<td class="doc-td">${escapeHtml(c)}</td>`).join('');
-          return `<tr${rIdx === 0 ? ' class="doc-tr-head"' : ''}>${cells}</tr>`;
-        })
-        .join('');
-      renderedBlocks.push({
-        html: `<figure class="doc-figure-table"><table class="doc-table"><tbody>${rowsHtml}</tbody></table></figure>`,
-        estLines: Math.max(4, block.rows.length * 2),
-      });
-    } else if (block.type === 'image') {
-      const safeSrc = block.src.startsWith('javascript:') ? '' : escapeHtml(block.src);
-      const caption = block.caption
-        ? `<figcaption class="doc-caption">${escapeHtml(block.caption)}</figcaption>`
-        : '';
-      renderedBlocks.push({
-        html: `<figure class="doc-figure-img"><img src="${safeSrc}" alt="${escapeHtml(
-          block.alt || 'Figure'
-        )}" referrerpolicy="no-referrer" style="width: ${block.widthPercent ?? 80}%;" class="doc-img" />${caption}</figure>`,
-        estLines: 10,
-      });
-    }
-  }
-
-  if (renderedBlocks.length === 0) {
-    return [{ id: makeDocPageId('trn-ai-blank'), html: '<p class="doc-p"><br /></p>' }];
-  }
+export function blocksToTurnitinAiPages(blocks: DocBlock[], maxLinesPerPage = 34): DocPage[] {
+  const maxPageHeightPx = Math.max(400, Math.round(maxLinesPerPage * 26.8));
+  const paginated = paginateBlocks(blocks, maxPageHeightPx, {
+    charsPerParagraphLine: 100,
+    paragraphLineHeightPx: 25.2,
+    paragraphMarginBottomPx: 11,
+    charsPerHeadingLine: 78,
+    headingLineHeightPx: 22,
+    headingH1LineHeightPx: 24,
+    headingMarginPx: 20,
+  });
 
   const pages: DocPage[] = [];
-  let bucket: string[] = [];
-  let lineTotal = 0;
-
-  for (const item of renderedBlocks) {
-    if (bucket.length > 0 && lineTotal + item.estLines > maxLinesPerPage) {
+  for (const pageBlocks of paginated) {
+    const htmlParts: string[] = [];
+    for (const block of pageBlocks) {
+      if (block.type === 'heading') {
+        const text = block.segments
+          .map((s) => s.text)
+          .join('')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!text) continue;
+        if (block.level === 1) {
+          htmlParts.push(`<h2 class="doc-h1" style="text-align: center;">${escapeHtml(text)}</h2>`);
+        } else {
+          htmlParts.push(`<h3 class="doc-h2">${escapeHtml(text)}</h3>`);
+        }
+      } else if (block.type === 'paragraph') {
+        const text = block.segments
+          .map((s) => s.text)
+          .join('')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!text) continue;
+        const align = block.align === 'center' ? ' style="text-align: center;"' : '';
+        htmlParts.push(`<p class="doc-p"${align}>${escapeHtml(text)}</p>`);
+      } else if (block.type === 'table') {
+        const rowsHtml = block.rows
+          .map((row, rIdx) => {
+            const cells = row.map((c) => `<td class="doc-td">${escapeHtml(c)}</td>`).join('');
+            return `<tr${rIdx === 0 ? ' class="doc-tr-head"' : ''}>${cells}</tr>`;
+          })
+          .join('');
+        htmlParts.push(
+          `<figure class="doc-figure-table"><table class="doc-table"><tbody>${rowsHtml}</tbody></table></figure>`
+        );
+      } else if (block.type === 'image') {
+        const safeSrc = block.src.startsWith('javascript:') ? '' : escapeHtml(block.src);
+        const caption = block.caption
+          ? `<figcaption class="doc-caption">${escapeHtml(block.caption)}</figcaption>`
+          : '';
+        htmlParts.push(
+          `<figure class="doc-figure-img"><img src="${safeSrc}" alt="${escapeHtml(
+            block.alt || 'Figure'
+          )}" referrerpolicy="no-referrer" style="width: ${block.widthPercent ?? 80}%;" class="doc-img" />${caption}</figure>`
+        );
+      }
+    }
+    if (htmlParts.length > 0) {
       pages.push({
         id: makeDocPageId(`trn-ai-${pages.length + 3}`),
-        html: bucket.join('\n'),
+        html: htmlParts.join('\n'),
       });
-      bucket = [item.html];
-      lineTotal = item.estLines;
-    } else {
-      bucket.push(item.html);
-      lineTotal += item.estLines;
     }
   }
 
-  if (bucket.length > 0) {
-    pages.push({
-      id: makeDocPageId(`trn-ai-${pages.length + 3}`),
-      html: bucket.join('\n'),
-    });
+  if (pages.length === 0) {
+    return [{ id: makeDocPageId('trn-ai-blank'), html: '<p class="doc-p"><br /></p>' }];
   }
-
   return pages;
 }

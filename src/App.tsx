@@ -39,6 +39,7 @@ import {
 import { scalePlagiarismHighlightsToPercent } from './utils/highlightScaler';
 import { parseDocxArrayBuffer } from './utils/docxParser';
 import { parsePdfArrayBuffer } from './utils/pdfParser';
+import { repaginateDocPagesInBrowser } from './utils/domPaginator';
 import {
   buildPdfFileName,
   exportReportSheetsToPdf,
@@ -715,12 +716,19 @@ export default function App() {
 
       const freshId = generateSubmissionId();
       const exactNow = formatTimestamp(new Date());
-      const docPages = blocksToDocPages(parsed.blocks).map((p) => ({
+      const orientation =
+        parsed.pageOrientation === 'landscape' ? 'landscape' : 'portrait';
+      const initialPages = blocksToDocPages(parsed.blocks).map((p) => ({
         ...p,
-        ...(parsed.pageOrientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
+        ...(orientation === 'landscape' ? { pageOrientation: 'landscape' as const } : {}),
       }));
+      const docPages = await repaginateDocPagesInBrowser(
+        initialPages,
+        'drillbit',
+        orientation
+      );
       const computed = countWordsAndPages(docPages);
-      const computedTotalPages = Math.max(computed.totalPages, parsed.pageCount);
+      const computedTotalPages = computed.totalPages;
 
       suggestedSourceQueueRef.current = { reportKey: '', candidates: [] };
       setPlagiarismError(null);
