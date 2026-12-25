@@ -1459,6 +1459,217 @@ test('Turnitin AI shares DrillBit AI exclusion rules, stylometric scoring, and r
   assert.equal(unmaskedLow.pages[0].html.includes('data-trn-ai-hl="ai-only"'), true);
 });
 
+test('similarity, AI-generated, and AI-paraphrased percentages distribute evenly by word count across all pages and sections', async () => {
+  const {
+    countAiHighlightedWords,
+    countPlagiarismHighlightedWords,
+    scaleAiHighlightsToPercent,
+    scalePlagiarismHighlightsToPercent,
+  } = await import('./highlightScaler');
+  const { autoDetectAiHighlightsOnPages, computeAiPercentageFromPages } = await import(
+    './aiReportEngine'
+  );
+  const { countTurnitinHighlightedWords, scaleTurnitinHighlightsToPercent } = await import(
+    './turnitinEngine'
+  );
+  const { countTurnitinAiHighlightedWords, scaleTurnitinAiHighlightsToPercent } = await import(
+    './turnitinAiEngine'
+  );
+  const { allocateWordQuotasByBucket } = await import('./highlightDistribution');
+
+  // 1. Hamilton word-count quota apportionment sums exactly and distributes remainder evenly
+  const evenQuotas = allocateWordQuotasByBucket([250, 250, 250, 250, 250, 250], 180);
+  assert.deepEqual(evenQuotas, [30, 30, 30, 30, 30, 30]);
+  const mixedQuotas = allocateWordQuotasByBucket([400, 200, 100, 300], 120);
+  assert.deepEqual(mixedQuotas, [48, 24, 12, 36]);
+  const smallRemQuotas = allocateWordQuotasByBucket([100, 100, 100, 100, 100, 100], 2);
+  assert.equal(smallRemQuotas.reduce((s, q) => s + q, 0), 2);
+  assert.equal(smallRemQuotas.filter((q) => q > 0).length, 2);
+
+  // Build a realistic 6-page document (~240 words per page, plus headings and Page 7 References).
+  // Deliberately bias Page 1 with heavy AI buzzwords & excerpt matches to prove later pages still get ~12%.
+  const pageSections = [
+    {
+      heading: '1. Introduction',
+      s1: 'Furthermore, moreover, additionally, it is important to note that this comprehensive framework plays a vital role in sustainable precision agriculture across diverse basins.',
+      s2: 'Consequently, utilizing robust ecological monitoring methods provides essential insights for long-term environmental sustainability and microbial activity regulation in regional farms.',
+      s3: 'Therefore, this study exhibits significant correlation between adaptive watershed stewardship and improved productivity metrics across multiple seasonal cropping cycles worldwide.',
+    },
+    {
+      heading: '2. Literature Review',
+      s1: 'Previous regional surveys tracked groundwater elevation shifts across fourteen rural monitoring stations between spring planting and late autumn harvest intervals.',
+      s2: 'Field teams compared surface canal discharge logs against satellite thermal imagery collected by public meteorological archives over five consecutive dry years.',
+      s3: 'Agronomy reports published by local extension offices documented steady adoption of lined distribution channels across smallholder vegetable cooperatives in valley zones.',
+    },
+    {
+      heading: '3. Methodology',
+      s1: 'Each experimental block measured forty meters by twenty meters and contained three replicate soil sampling trenches spaced uniformly along drainage contours.',
+      s2: 'Technicians gathered composite topsoil cores at fifteen centimeter increments using stainless augers before sealing samples inside labeled polyethylene storage bags.',
+      s3: 'Laboratory analysts recorded electrical conductivity, moisture fraction, bulk density, and organic carbon values using calibrated bench instruments under ambient room conditions.',
+    },
+    {
+      heading: '4. Results and Field Observations',
+      s1: 'Measured root-zone moisture remained steadier inside mulched rows compared against exposed control furrows following successive afternoon heat waves in mid-summer.',
+      s2: 'Subsurface drainage outflow declined noticeably after operators staggered pumping schedules during morning hours when surface evaporation rates remained relatively modest.',
+      s3: 'Weekly canopy height logs revealed balanced vegetative growth across border plots receiving modest supplemental watering tailored to measured tensiometer thresholds.',
+    },
+    {
+      heading: '5. Discussion',
+      s1: 'Differences in silt clay composition explained why western parcels drained slowly after intense storms while eastern sandy strips required shorter intervals.',
+      s2: 'Comparing manual gravimetric checks with automated sensor traces highlighted occasional probe drift near saline patches following heavy fertilizer banding operations.',
+      s3: 'Operational feedback from farm technicians underscored the practical value of plain-language scheduling charts paired with simple weekly maintenance checklists on site.',
+    },
+    {
+      heading: '6. Conclusion and Future Work',
+      s1: 'Multi-season field evidence confirms that coordinated monitoring routines help farming communities conserve shared aquifer reserves without sacrificing dependable harvest stability.',
+      s2: 'Upcoming trials will evaluate low-cost solar power enclosures, alternative biodegradable mulches, and farmer training workshops across neighboring highland irrigation districts.',
+      s3: 'Long-term collaboration among university researchers, municipal water boards, and local growers remains central to scaling practical conservation habits across rural regions.',
+    },
+  ];
+
+  // Repeat each section's prose so each page has ~240 words (~1440 total eligible words; ~29 words/page at 12%)
+  const sixPages = pageSections.map((sec, idx) => ({
+    id: `dist-p${idx + 1}`,
+    html: [
+      `<h2 class="doc-h2">${sec.heading}</h2>`,
+      `<p class="doc-p">${sec.s1} ${sec.s2} ${sec.s3}</p>`,
+      `<p class="doc-p">${sec.s1} ${sec.s2} ${sec.s3}</p>`,
+      `<p class="doc-p">${sec.s1} ${sec.s2} ${sec.s3}</p>`,
+      `<p class="doc-p">${sec.s1} ${sec.s2} ${sec.s3}</p>`,
+    ].join('\n'),
+  }));
+  const fullDocPages = [
+    ...sixPages,
+    {
+      id: 'dist-refs',
+      html: [
+        '<h2 class="doc-h2">References</h2>',
+        '<p class="doc-p">[1] Allen, R. G., &amp; Smith, M. (2021). Irrigation water scheduling across basins. Hydrology Press.</p>',
+      ].join('\n'),
+    },
+  ];
+
+  const drillbitSources = [
+    {
+      id: 's1',
+      similarityPercent: 6,
+      matchedDomain: 'sciencedirect.com',
+      location: 'Page 3',
+      sourceType: 'Publication',
+      matchedExcerpt: pageSections[0].s1,
+    },
+    {
+      id: 's2',
+      similarityPercent: 6,
+      matchedDomain: 'springer.com',
+      location: 'Page 3',
+      sourceType: 'Publication',
+      matchedExcerpt: pageSections[0].s2,
+    },
+  ];
+  const turnitinSources = [
+    {
+      id: 't1',
+      rank: 1,
+      category: 'Publication' as const,
+      name: 'sciencedirect.com',
+      similarityPercent: 6,
+      matchedExcerpt: pageSections[0].s1,
+    },
+    {
+      id: 't2',
+      rank: 2,
+      category: 'Internet' as const,
+      name: 'springer.com',
+      similarityPercent: 6,
+      matchedExcerpt: pageSections[0].s2,
+    },
+  ];
+
+  // 2. DrillBit Plagiarism at 12%: EVERY page (1..6) gets highlights & total matches ~12%
+  const dbPlag12 = scalePlagiarismHighlightsToPercent(fullDocPages, 12, drillbitSources);
+  const dbPlagCounts = dbPlag12.pages.slice(0, 6).map((p) => countPlagiarismHighlightedWords([p]));
+  assert.ok(
+    dbPlagCounts.every((c) => c > 0),
+    `Expected DrillBit Plagiarism highlights on all 6 pages, got ${JSON.stringify(dbPlagCounts)}`
+  );
+  const dbPlagPct = (countPlagiarismHighlightedWords(dbPlag12.pages) / dbPlag12.totalEligibleWords) * 100;
+  assert.ok(Math.abs(dbPlagPct - 12) <= 0.5, `Expected ~12% DrillBit Plagiarism, got ${dbPlagPct.toFixed(2)}%`);
+  assert.equal(dbPlag12.pages[6].html.includes('data-highlight-span'), false);
+
+  // 3. Turnitin Plagiarism at 12%: EVERY page (1..6) gets highlights & total matches ~12%
+  const trnPlag12 = scaleTurnitinHighlightsToPercent(fullDocPages, 12, turnitinSources);
+  const trnPlagCounts = trnPlag12.pages.slice(0, 6).map((p) => countTurnitinHighlightedWords([p]));
+  assert.ok(
+    trnPlagCounts.every((c) => c > 0),
+    `Expected Turnitin Plagiarism highlights on all 6 pages, got ${JSON.stringify(trnPlagCounts)}`
+  );
+  const trnPlagPct = (countTurnitinHighlightedWords(trnPlag12.pages) / trnPlag12.totalEligibleWords) * 100;
+  assert.ok(Math.abs(trnPlagPct - 12) <= 0.5, `Expected ~12% Turnitin Plagiarism, got ${trnPlagPct.toFixed(2)}%`);
+  assert.equal(trnPlag12.pages[6].html.includes('data-turnitin-hl'), false);
+
+  // 4. DrillBit AI word scaler at 12%: EVERY page (1..6) gets cyan highlights & total matches ~12%
+  const dbAi12 = scaleAiHighlightsToPercent(fullDocPages, 12);
+  const dbAiCounts = dbAi12.pages.slice(0, 6).map((p) => countAiHighlightedWords([p]));
+  assert.ok(
+    dbAiCounts.every((c) => c > 0),
+    `Expected DrillBit AI highlights on all 6 pages, got ${JSON.stringify(dbAiCounts)}`
+  );
+  const dbAiPct = (countAiHighlightedWords(dbAi12.pages) / dbAi12.totalEligibleWords) * 100;
+  assert.ok(Math.abs(dbAiPct - 12) <= 0.5, `Expected ~12% DrillBit AI, got ${dbAiPct.toFixed(2)}%`);
+  assert.equal(dbAi12.pages[6].html.includes('data-ai-highlight'), false);
+
+  // 5. DrillBit AI auto-detect at 12%: using DrillBit AI's sentence-per-line format, EVERY page (1..6) gets highlights
+  const aiLinePages = pageSections.map((sec, idx) => ({
+    id: `dist-ai-p${idx + 1}`,
+    html: [
+      `<h2 class="doc-h2">${sec.heading}</h2>`,
+      `<p class="ai-doc-line">${sec.s1}</p>`,
+      `<p class="ai-doc-line">${sec.s2}</p>`,
+      `<p class="ai-doc-line">${sec.s3}</p>`,
+      `<p class="ai-doc-line">${sec.s1}</p>`,
+      `<p class="ai-doc-line">${sec.s2}</p>`,
+      `<p class="ai-doc-line">${sec.s3}</p>`,
+      `<p class="ai-doc-line">${sec.s1}</p>`,
+      `<p class="ai-doc-line">${sec.s2}</p>`,
+      `<p class="ai-doc-line">${sec.s3}</p>`,
+    ].join('\n'),
+  }));
+  const aiFullPages = [
+    ...aiLinePages,
+    fullDocPages[6],
+  ];
+  const dbAuto12 = autoDetectAiHighlightsOnPages(aiFullPages, 12);
+  const dbAutoCounts = dbAuto12.pages.slice(0, 6).map((p) => countAiHighlightedWords([p]));
+  assert.ok(
+    dbAutoCounts.every((c) => c > 0),
+    `Expected DrillBit AI auto-detect highlights on all 6 pages, got ${JSON.stringify(dbAutoCounts)}`
+  );
+  const dbAutoPct = computeAiPercentageFromPages(dbAuto12.pages);
+  assert.ok(Math.abs(dbAutoPct - 12) <= 2.5, `Expected ~12% auto-detected AI, got ${dbAutoPct.toFixed(2)}%`);
+  assert.equal(dbAuto12.pages[6].html.includes('data-ai-highlight'), false);
+
+  // 6. Turnitin AI at 12% AI-generated + 12% AI-paraphrased: BOTH cyan and purple hit ALL 6 pages!
+  const trnAiMixed = scaleTurnitinAiHighlightsToPercent(fullDocPages, 12, 12, false);
+  const cyanCounts = trnAiMixed.pages.slice(0, 6).map((p) => countTurnitinAiHighlightedWords([p]).aiOnlyWords);
+  const purpleCounts = trnAiMixed.pages.slice(0, 6).map((p) => countTurnitinAiHighlightedWords([p]).aiParaphrasedWords);
+  assert.ok(
+    cyanCounts.every((c) => c > 0),
+    `Expected cyan AI-generated highlights on all 6 pages, got ${JSON.stringify(cyanCounts)}`
+  );
+  assert.ok(
+    purpleCounts.every((c) => c > 0),
+    `Expected purple AI-paraphrased highlights on all 6 pages, got ${JSON.stringify(purpleCounts)}`
+  );
+  const trnAiWords = countTurnitinAiHighlightedWords(trnAiMixed.pages);
+  const actualCyanPct = (trnAiWords.aiOnlyWords / trnAiMixed.totalEligibleWords) * 100;
+  const actualPurplePct = (trnAiWords.aiParaphrasedWords / trnAiMixed.totalEligibleWords) * 100;
+  assert.ok(Math.abs(actualCyanPct - 12) <= 2.5, `Expected ~12% cyan AI-generated, got ${actualCyanPct.toFixed(2)}%`);
+  assert.ok(Math.abs(actualPurplePct - 12) <= 2.5, `Expected ~12% purple AI-paraphrased, got ${actualPurplePct.toFixed(2)}%`);
+  assert.equal(trnAiMixed.pages[6].html.includes('data-trn-ai-hl'), false);
+});
+
+
 
 
 

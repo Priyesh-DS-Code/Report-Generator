@@ -9,6 +9,11 @@ import {
   isReferenceSectionBoundaryText,
   isStandaloneReferenceEntryText,
 } from './highlightEngine';
+import {
+  groupItemsIntoPageSectionBuckets,
+  isSectionHeadingBlock,
+  selectWholeSentencesEvenly,
+} from './highlightDistribution';
 
 export function clampAiPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -357,6 +362,7 @@ export function scoreSentenceAiLikelihood(sentence: string): number {
 
 interface CandidateLine {
   pageIndex: number;
+  sectionIndex: number;
   lineIndex: number;
   wordCount: number;
   score: number;
@@ -396,6 +402,7 @@ export function autoDetectAiHighlightsOnPages(
 
   const parsedByPage: ParsedBlock[][] = [];
   let inReferences = false;
+  let currentSectionIndex = 0;
   let totalEligibleWords = 0;
   const candidates: CandidateLine[] = [];
 
@@ -415,6 +422,10 @@ export function autoDetectAiHighlightsOnPages(
 
       if (isAiReferenceBoundaryLine(plain)) {
         inReferences = true;
+      }
+
+      if (!inReferences && isSectionHeadingBlock(openTag, tagName.toLowerCase())) {
+        currentSectionIndex += 1;
       }
 
       const isAllBold =
@@ -465,6 +476,7 @@ export function autoDetectAiHighlightsOnPages(
       if (eligible && score > 0) {
         candidates.push({
           pageIndex: pIdx,
+          sectionIndex: currentSectionIndex,
           lineIndex,
           wordCount,
           score,
@@ -494,7 +506,8 @@ export function autoDetectAiHighlightsOnPages(
   if (desiredPct !== null && desiredPct <= 0) {
     // 0% AI -> keep everything clean
   } else {
-    // Boost contiguous sentence neighborhoods so AI highlights appear in realistic DrillBit clusters
+    // Boost contiguous sentence neighborhoods so AI highlights appear in realistic DrillBit clusters,
+    // then distribute evenly by word count across all (pageIndex, sectionIndex) buckets.
     const boosted = candidates.map((cand) => {
       const pageBlocks = parsedByPage[cand.pageIndex];
       const prevScore = pageBlocks[cand.lineIndex - 1]?.score ?? 0;
@@ -503,26 +516,30 @@ export function autoDetectAiHighlightsOnPages(
       return { ...cand, clusterScore };
     });
 
-    boosted.sort((a, b) => {
-      if (b.clusterScore !== a.clusterScore) return b.clusterScore - a.clusterScore;
-      if (a.pageIndex !== b.pageIndex) return a.pageIndex - b.pageIndex;
-      return a.lineIndex - b.lineIndex;
-    });
-
     const targetWords =
       desiredPct !== null
         ? Math.max(1, Math.round((desiredPct / 100) * totalEligibleWords))
         : Math.max(1, Math.round(0.22 * totalEligibleWords));
 
-    for (const item of boosted) {
-      if (desiredPct === null && item.score < 42 && highlightedWords > 0) {
-        continue;
-      }
-      if (highlightedWords >= targetWords) break;
-      const key = `${item.pageIndex}:${item.lineIndex}`;
-      selectedKeys.add(key);
-      highlightedWords += item.wordCount;
-    }
+    const eligiblePool =
+      desiredPct === null
+        ? boosted.filter((b) => b.score >= 42).length > 0
+          ? boosted.filter((b) => b.score >= 42)
+          : boosted
+        : boosted;
+
+    const buckets = groupItemsIntoPageSectionBuckets(eligiblePool, 50);
+    const { selected, assignedWords } = selectWholeSentencesEvenly({
+      buckets,
+      targetTotalWords: targetWords,
+      usedIds: selectedKeys,
+      getId: (item) => `${item.pageIndex}:${item.lineIndex}`,
+      scoreOf: (item) => item.clusterScore,
+      preferOrderTieBreak: (a, b) =>
+        a.pageIndex !== b.pageIndex ? a.pageIndex - b.pageIndex : a.lineIndex - b.lineIndex,
+    });
+    void selected;
+    highlightedWords = assignedWords;
   }
 
   const nextPages: DocPage[] = cleanedPages.map((page, pIdx) => {

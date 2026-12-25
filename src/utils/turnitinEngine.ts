@@ -10,6 +10,11 @@ import {
   isReferenceSectionBoundaryText,
 } from './highlightEngine';
 import { findPhraseOffsetInText, type PlagiarismMatchPhrase } from './plagiarismMatcher';
+import {
+  allocateWordQuotasByBucket,
+  groupItemsIntoPageSectionBuckets,
+  isSectionHeadingBlock,
+} from './highlightDistribution';
 
 export interface TurnitinColorMeta {
   slot: number; // 1..10
@@ -304,14 +309,37 @@ export function countTurnitinDocumentMetrics(
 
 /**
  * Counts currently highlighted words inside Turnitin body pages.
+ * Handles nested `<span class="turnitin-hl-head">` and `<span class="turnitin-gutter-anchor">` tags.
  */
 export function countTurnitinHighlightedWords(pages: DocPage[]): number {
   let count = 0;
+  const openRe = /<span[^>]*data-turnitin-hl="true"[^>]*>/gi;
+  const tagRe = /<\/?span\b[^>]*>/gi;
+
   for (const page of pages) {
-    const regex = /<span[^>]*data-turnitin-hl="true"[^>]*>([\s\S]*?)<\/span>/gi;
+    const html = page.html;
+    openRe.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = regex.exec(page.html)) !== null) {
-      const innerWithoutGutter = match[1].replace(
+    while ((match = openRe.exec(html)) !== null) {
+      const contentStart = match.index + match[0].length;
+      let depth = 1;
+      let contentEnd = html.length;
+      tagRe.lastIndex = contentStart;
+      let tagMatch: RegExpExecArray | null;
+      while ((tagMatch = tagRe.exec(html)) !== null) {
+        if (tagMatch[0].startsWith('</')) {
+          depth -= 1;
+          if (depth === 0) {
+            contentEnd = tagMatch.index;
+            openRe.lastIndex = tagMatch.index + tagMatch[0].length;
+            break;
+          }
+        } else {
+          depth += 1;
+        }
+      }
+      const rawInner = html.slice(contentStart, contentEnd);
+      const innerWithoutGutter = rawInner.replace(
         /<span[^>]*class="[^"]*turnitin-gutter-anchor[^"]*"[^>]*>(?:<span[^>]*>[\s\S]*?<\/span>|[\s\S])*?<\/span>/gi,
         ''
       );
@@ -575,14 +603,17 @@ export function scaleTurnitinHighlightsToPercent(
 
   interface ParsedPara {
     pageIndex: number;
+    sectionIndex: number;
     blockIndex: number;
     plainText: string;
     tokens: WordTokenOffset[];
+    wordCount: number;
   }
 
   const eligibleParas: ParsedPara[] = [];
   let totalEligibleWords = 0;
   let inReferencesSection = false;
+  let currentSectionIndex = 0;
 
   cleanedPages.forEach((page, pageIndex) => {
     const blockRegex = /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi;
@@ -599,6 +630,15 @@ export function scaleTurnitinHighlightsToPercent(
 
       if (isReferenceSectionBoundaryText(plainText)) {
         inReferencesSection = true;
+        continue;
+      }
+
+      if (
+        !inReferencesSection &&
+        (isSectionHeadingBlock(openTag, lowerTag) ||
+          (lowerTag === 'p' && isInnerHtmlAllBold(innerHtml) && plainText.length >= 3 && plainText.length <= 120))
+      ) {
+        currentSectionIndex += 1;
         continue;
       }
 
@@ -622,9 +662,11 @@ export function scaleTurnitinHighlightsToPercent(
       totalEligibleWords += tokens.length;
       eligibleParas.push({
         pageIndex,
+        sectionIndex: currentSectionIndex,
         blockIndex: currentBlockIdx,
         plainText,
         tokens,
+        wordCount: tokens.length,
       });
     }
   });
@@ -644,7 +686,7 @@ export function scaleTurnitinHighlightsToPercent(
   );
 
   const claimedTokenIndices = eligibleParas.map(() => new Set<number>());
-  const priority1Chunks: TurnitinCandidateChunk[] = [];
+  const priority1ByParaIdx: TurnitinCandidateChunk[][] = eligibleParas.map(() => []);
 
   sources.forEach((src, sIdx) => {
     const excerpt = src.matchedExcerpt?.trim();
@@ -670,7 +712,7 @@ export function scaleTurnitinHighlightsToPercent(
 
       if (matchedTokenIndices.length >= 3) {
         matchedTokenIndices.forEach((t) => claimedTokenIndices[pIdx].add(t));
-        priority1Chunks.push({
+        priority1ByParaIdx[pIdx].push({
           pageIndex: para.pageIndex,
           blockIndex: para.blockIndex,
           wordTokens: matchedTokenIndices.map((t) => para.tokens[t]),
@@ -760,65 +802,157 @@ export function scaleTurnitinHighlightsToPercent(
     return chunks;
   });
 
-  // Interleave round-robin across paragraphs (1 phrase per paragraph before adding a 2nd)
-  const orderedChunks: TurnitinCandidateChunk[] = [...priority1Chunks];
-  const maxDepth = perParaChunks.reduce((m, list) => Math.max(m, list.length), 0);
-  for (let depth = 0; depth < maxDepth; depth++) {
-    for (let pIdx = 0; pIdx < perParaChunks.length; pIdx++) {
-      const chunk = perParaChunks[pIdx][depth];
-      if (chunk) {
-        orderedChunks.push(chunk);
+  // Group paragraphs into (pageIndex, sectionIndex) buckets and apportion targetWords evenly by word count
+  const indexedParas = eligibleParas.map((para, idx) => ({
+    ...para,
+    paraIdx: idx,
+  }));
+  const buckets = groupItemsIntoPageSectionBuckets(indexedParas, 60);
+  const bucketQuotas = allocateWordQuotasByBucket(
+    buckets.map((b) => b.totalWords),
+    targetWords
+  );
+
+  // Build each bucket's ordered candidate queue: its own Priority 1 matches first, then round-robin Priority 2
+  const bucketQueues: TurnitinCandidateChunk[][] = buckets.map((bucket) => {
+    const queue: TurnitinCandidateChunk[] = [];
+    for (const para of bucket.items) {
+      queue.push(...priority1ByParaIdx[para.paraIdx]);
+    }
+    const maxDepth = bucket.items.reduce(
+      (m, para) => Math.max(m, perParaChunks[para.paraIdx].length),
+      0
+    );
+    for (let depth = 0; depth < maxDepth; depth++) {
+      for (const para of bucket.items) {
+        const chunk = perParaChunks[para.paraIdx][depth];
+        if (chunk) queue.push(chunk);
       }
     }
-  }
+    return queue;
+  });
 
   const rangesByBlockKey = new Map<string, HighlightCharRange[]>();
+  const bucketAssigned = new Array<number>(buckets.length).fill(0);
+  const bucketCursors = new Array<number>(buckets.length).fill(0);
+  const partiallyTakenChunk = new Map<string, { taken: number; assignedRank: number }>();
+  const paraByKey = new Map<string, ParsedPara>();
+  for (const para of eligibleParas) {
+    paraByKey.set(`${para.pageIndex}:${para.blockIndex}`, para);
+  }
   let highlightedWords = 0;
   let matchGroupCount = 0;
   const maxSourceRank = Math.max(1, sources.length);
 
-  for (const chunk of orderedChunks) {
-    if (highlightedWords >= targetWords) break;
-    if (chunk.wordTokens.length === 0) continue;
+  const takeFromBucketChunk = (bIdx: number, limitWords: number, allowTinyTail: boolean): number => {
+    const queue = bucketQueues[bIdx];
+    let used = 0;
 
-    const remainingNeeded = targetWords - highlightedWords;
-    let takeCount = Math.min(chunk.wordTokens.length, remainingNeeded);
-    if (takeCount <= 0) break;
+    while (used < limitWords && bucketCursors[bIdx] < queue.length) {
+      const cIdx = bucketCursors[bIdx];
+      const chunk = queue[cIdx];
+      const chunkKey = `${bIdx}:${cIdx}`;
+      const priorState = partiallyTakenChunk.get(chunkKey);
+      const alreadyTaken = priorState?.taken ?? 0;
+      const availableTokens = chunk.wordTokens.length - alreadyTaken;
+      if (availableTokens <= 0) {
+        bucketCursors[bIdx] += 1;
+        continue;
+      }
 
-    // Avoid cutting off inside a bracketed token when trimming the boundary chunk
-    const blockPara = eligibleParas.find(
-      (p) => p.pageIndex === chunk.pageIndex && p.blockIndex === chunk.blockIndex
-    );
-    if (blockPara && takeCount < chunk.wordTokens.length) {
-      const firstStart = chunk.wordTokens[0].start;
-      while (
-        takeCount > 1 &&
-        hasUnclosedBracket(blockPara.plainText.slice(firstStart, chunk.wordTokens[takeCount - 1].end))
+      let takeCount = Math.min(availableTokens, limitWords - used);
+      if (takeCount <= 0) break;
+
+      // Avoid cutting off inside a bracketed token when trimming the boundary chunk
+      const blockPara = paraByKey.get(`${chunk.pageIndex}:${chunk.blockIndex}`);
+      const totalIfTaken = alreadyTaken + takeCount;
+      if (blockPara && totalIfTaken < chunk.wordTokens.length) {
+        const firstStart = chunk.wordTokens[0].start;
+        while (
+          takeCount > 1 &&
+          hasUnclosedBracket(
+            blockPara.plainText.slice(firstStart, chunk.wordTokens[alreadyTaken + takeCount - 1].end)
+          )
+        ) {
+          takeCount -= 1;
+        }
+      }
+      if (
+        !allowTinyTail &&
+        alreadyTaken === 0 &&
+        takeCount < 3 &&
+        highlightedWords > 0 &&
+        limitWords - used < chunk.wordTokens.length
       ) {
-        takeCount -= 1;
+        break;
+      }
+
+      const assignedRank = priorState
+        ? priorState.assignedRank
+        : chunk.sourceRank !== null
+          ? Math.max(1, Math.min(maxSourceRank, chunk.sourceRank))
+          : rankSchedule[assignedScheduleCursor++ % rankSchedule.length];
+
+      const blockKey = `${chunk.pageIndex}:${chunk.blockIndex}`;
+      const list = rangesByBlockKey.get(blockKey) ?? [];
+      const firstTok = chunk.wordTokens[0];
+      const lastTok = chunk.wordTokens[alreadyTaken + takeCount - 1];
+
+      const existing = priorState
+        ? list.find((r) => r.start === firstTok.start && r.sourceRank === assignedRank)
+        : undefined;
+      if (existing) {
+        existing.end = lastTok.end;
+      } else {
+        list.push({
+          start: firstTok.start,
+          end: lastTok.end,
+          sourceRank: assignedRank,
+        });
+        rangesByBlockKey.set(blockKey, list);
+        matchGroupCount += 1;
+      }
+
+      used += takeCount;
+      const newTaken = alreadyTaken + takeCount;
+      if (newTaken >= chunk.wordTokens.length) {
+        partiallyTakenChunk.delete(chunkKey);
+        bucketCursors[bIdx] += 1;
+      } else {
+        partiallyTakenChunk.set(chunkKey, { taken: newTaken, assignedRank });
       }
     }
-    if (takeCount < 3 && highlightedWords > 0 && remainingNeeded < chunk.wordTokens.length) {
-      break;
+
+    return used;
+  };
+
+  // Pass 1: Fill every page/section bucket up to its proportional word quota
+  for (let bIdx = 0; bIdx < buckets.length; bIdx++) {
+    const quota = bucketQuotas[bIdx];
+    if (quota <= 0) continue;
+    const added = takeFromBucketChunk(bIdx, quota, false);
+    bucketAssigned[bIdx] += added;
+    highlightedWords += added;
+  }
+
+  // Pass 2: Top up any remaining shortfall globally across the most under-represented buckets
+  while (highlightedWords < targetWords) {
+    let bestBucketIdx = -1;
+    let bestDeficitRatio = -Infinity;
+    for (let bIdx = 0; bIdx < buckets.length; bIdx++) {
+      if (bucketCursors[bIdx] >= bucketQueues[bIdx].length) continue;
+      const cap = Math.max(1, buckets[bIdx].totalWords);
+      const deficitRatio = (bucketQuotas[bIdx] - bucketAssigned[bIdx]) / cap;
+      if (deficitRatio > bestDeficitRatio) {
+        bestDeficitRatio = deficitRatio;
+        bestBucketIdx = bIdx;
+      }
     }
-
-    const firstTok = chunk.wordTokens[0];
-    const lastTok = chunk.wordTokens[takeCount - 1];
-    const assignedRank =
-      chunk.sourceRank !== null
-        ? Math.max(1, Math.min(maxSourceRank, chunk.sourceRank))
-        : rankSchedule[assignedScheduleCursor++ % rankSchedule.length];
-
-    const blockKey = `${chunk.pageIndex}:${chunk.blockIndex}`;
-    const list = rangesByBlockKey.get(blockKey) ?? [];
-    list.push({
-      start: firstTok.start,
-      end: lastTok.end,
-      sourceRank: assignedRank,
-    });
-    rangesByBlockKey.set(blockKey, list);
-    highlightedWords += takeCount;
-    matchGroupCount += 1;
+    if (bestBucketIdx === -1) break;
+    const added = takeFromBucketChunk(bestBucketIdx, targetWords - highlightedWords, true);
+    if (added <= 0) break;
+    bucketAssigned[bestBucketIdx] += added;
+    highlightedWords += added;
   }
 
   const updatedPages: DocPage[] = cleanedPages.map((page, pageIndex) => {

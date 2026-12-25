@@ -7,6 +7,11 @@ import {
   isStandaloneReferenceEntryText,
 } from './highlightEngine';
 import { scoreSentenceAiLikelihood, splitIntoAiSentences } from './aiReportEngine';
+import {
+  groupItemsIntoPageSectionBuckets,
+  isSectionHeadingBlock,
+  selectWholeSentencesEvenly,
+} from './highlightDistribution';
 
 export function clampTurnitinAiPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -311,6 +316,7 @@ export function scaleTurnitinAiHighlightsToPercent(
 
   interface ParsedPara {
     pageIndex: number;
+    sectionIndex: number;
     blockIndex: number;
     plainText: string;
     totalWords: number;
@@ -320,6 +326,7 @@ export function scaleTurnitinAiHighlightsToPercent(
   const eligibleParas: ParsedPara[] = [];
   let totalEligibleWords = 0;
   let inReferencesSection = false;
+  let currentSectionIndex = 0;
 
   cleanedPages.forEach((page, pageIndex) => {
     const blockRegex = /(<(h[1-6]|p|div|li)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi;
@@ -336,6 +343,15 @@ export function scaleTurnitinAiHighlightsToPercent(
 
       if (isReferenceSectionBoundaryText(plainText)) {
         inReferencesSection = true;
+        continue;
+      }
+
+      if (
+        !inReferencesSection &&
+        (isSectionHeadingBlock(openTag, lowerTag) ||
+          (lowerTag === 'p' && isInnerHtmlAllBold(innerHtml) && plainText.length >= 3 && plainText.length <= 120))
+      ) {
+        currentSectionIndex += 1;
         continue;
       }
 
@@ -356,6 +372,7 @@ export function scaleTurnitinAiHighlightsToPercent(
       totalEligibleWords += wc;
       eligibleParas.push({
         pageIndex,
+        sectionIndex: currentSectionIndex,
         blockIndex: currentBlockIdx,
         plainText,
         totalWords: wc,
@@ -389,10 +406,12 @@ export function scaleTurnitinAiHighlightsToPercent(
 
   interface SentenceCandidate {
     pageIndex: number;
+    sectionIndex: number;
     blockIndex: number;
     paraOrder: number;
     sentOrder: number;
     unit: SentenceUnit;
+    wordCount: number;
     text: string;
     baseScore: number;
     clusterScore: number;
@@ -406,10 +425,12 @@ export function scaleTurnitinAiHighlightsToPercent(
       const baseScore = scoreSentenceAiLikelihood(text);
       return {
         pageIndex: p.pageIndex,
+        sectionIndex: p.sectionIndex,
         blockIndex: p.blockIndex,
         paraOrder: pIdx,
         sentOrder: sIdx,
         unit: u,
+        wordCount: u.wordCount,
         text,
         baseScore,
         clusterScore: baseScore,
@@ -430,29 +451,20 @@ export function scaleTurnitinAiHighlightsToPercent(
     }
   }
 
-  const sortByClusterScore = (a: SentenceCandidate, b: SentenceCandidate) => {
-    if (b.clusterScore !== a.clusterScore) return b.clusterScore - a.clusterScore;
+  const compareOrder = (a: SentenceCandidate, b: SentenceCandidate) => {
     if (a.pageIndex !== b.pageIndex) return a.pageIndex - b.pageIndex;
     if (a.blockIndex !== b.blockIndex) return a.blockIndex - b.blockIndex;
     return a.sentOrder - b.sentOrder;
   };
 
+  // Group sentences into (pageIndex, sectionIndex) buckets so BOTH cyan (AI-generated)
+  // and purple (AI-paraphrased) distribute evenly by word count across the entire document.
+  const buckets = groupItemsIntoPageSectionBuckets(allSentences, 50);
   const rangesByBlockKey = new Map<string, AiHighlightRange[]>();
   const usedSentences = new Set<string>();
 
-  const assignWholeSentences = (
-    kind: TurnitinAiHighlightKind,
-    targetWords: number,
-    orderedList: SentenceCandidate[]
-  ) => {
-    if (targetWords <= 0) return 0;
-    let assigned = 0;
-    for (const item of orderedList) {
-      if (assigned >= targetWords) break;
-      const key = `${item.paraOrder}:${item.sentOrder}`;
-      if (usedSentences.has(key)) continue;
-
-      usedSentences.add(key);
+  const pushSelectionRanges = (items: SentenceCandidate[], kind: TurnitinAiHighlightKind) => {
+    for (const item of items) {
       const blockKey = `${item.pageIndex}:${item.blockIndex}`;
       const list = rangesByBlockKey.get(blockKey) ?? [];
       list.push({
@@ -461,27 +473,31 @@ export function scaleTurnitinAiHighlightsToPercent(
         kind,
       });
       rangesByBlockKey.set(blockKey, list);
-      assigned += item.unit.wordCount;
     }
-    return assigned;
   };
 
-  // Highlight highest-scoring AI prose clusters in cyan first (exact DrillBit AI cluster priority)
-  const aiOnlyOrdered = [...allSentences].sort(sortByClusterScore);
-  const aiOnlyWords = assignWholeSentences('ai-only', targetOnlyWords, aiOnlyOrdered);
-
-  // Highlight paraphrased-signal clusters in purple next (never overlapping cyan sentences)
-  const paraphrasedOrdered = [...allSentences].sort((a, b) => {
-    const aRank = a.clusterScore + a.paraphraseSignal;
-    const bRank = b.clusterScore + b.paraphraseSignal;
-    if (bRank !== aRank) return bRank - aRank;
-    return sortByClusterScore(a, b);
+  const aiOnlySelection = selectWholeSentencesEvenly({
+    buckets,
+    targetTotalWords: targetOnlyWords,
+    usedIds: usedSentences,
+    getId: (item) => `${item.paraOrder}:${item.sentOrder}`,
+    scoreOf: (item) => item.clusterScore,
+    preferOrderTieBreak: compareOrder,
   });
-  const aiParaphrasedWords = assignWholeSentences(
-    'ai-paraphrased',
-    targetParaWords,
-    paraphrasedOrdered
-  );
+  pushSelectionRanges(aiOnlySelection.selected, 'ai-only');
+  const aiOnlyWords = aiOnlySelection.assignedWords;
+
+  // Purple AI-paraphrased spreads evenly across all remaining unused sentences per section/page
+  const paraphrasedSelection = selectWholeSentencesEvenly({
+    buckets,
+    targetTotalWords: targetParaWords,
+    usedIds: usedSentences,
+    getId: (item) => `${item.paraOrder}:${item.sentOrder}`,
+    scoreOf: (item) => item.clusterScore + item.paraphraseSignal,
+    preferOrderTieBreak: compareOrder,
+  });
+  pushSelectionRanges(paraphrasedSelection.selected, 'ai-paraphrased');
+  const aiParaphrasedWords = paraphrasedSelection.assignedWords;
 
   let aiOnlyGroupCount = 0;
   let aiParaphrasedGroupCount = 0;
